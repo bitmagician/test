@@ -4,11 +4,57 @@ $name = 'FoodInventoryTest'
 $admin = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Run this script in an Administrator PowerShell.' }
 if (Get-Service $name -ErrorAction SilentlyContinue) { throw 'Service already exists. Uninstall it first to reinstall or update.' }
-if (-not $NgrokExe) { $cmd = Get-Command ngrok.exe -ErrorAction SilentlyContinue; if ($cmd) { $NgrokExe = $cmd.Source } }
-if (-not $NgrokExe -or $NgrokExe -match 'WindowsApps') { $NgrokExe = (Read-Host 'Enter the full path to standalone ngrok.exe (not a Microsoft Store alias)').Trim('"') }
+# Find the actual executable instead of a Microsoft Store execution alias.
+function Find-NgrokExecutable {
+    $aliasDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+    $candidates = @(Get-Command ngrok.exe -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+    $candidates += @(Get-Process ngrok -ErrorAction SilentlyContinue | ForEach-Object { $_.Path })
+    $candidates += @(
+        (Join-Path $env:USERPROFILE 'Downloads\ngrok.exe'),
+        (Join-Path $env:USERPROFILE 'Downloads\ngrok\ngrok.exe'),
+        (Join-Path $env:LOCALAPPDATA 'ngrok\ngrok.exe'),
+        (Join-Path $env:ProgramFiles 'ngrok\ngrok.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\ngrok.exe')
+    )
+    if (Get-Command Get-AppxPackage -ErrorAction SilentlyContinue) {
+        $packages = @(Get-AppxPackage -Name '*ngrok*' -ErrorAction SilentlyContinue)
+        $packages += @(Get-AppxPackage -AllUsers -Name '*ngrok*' -ErrorAction SilentlyContinue)
+        foreach ($package in $packages) {
+            if ($package.InstallLocation) {
+                $candidates += @(Get-ChildItem -LiteralPath $package.InstallLocation -Filter ngrok.exe -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+            }
+        }
+    }
+    $winget = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+    foreach ($package in @(Get-ChildItem -LiteralPath $winget -Directory -Filter '*ngrok*' -ErrorAction SilentlyContinue)) {
+        $candidates += @(Get-ChildItem -LiteralPath $package.FullName -Filter ngrok.exe -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    }
+    foreach ($candidate in ($candidates | Select-Object -Unique)) {
+        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+        if ($candidate.StartsWith($aliasDir + '\', [StringComparison]::OrdinalIgnoreCase)) { continue }
+        if (Test-Path -LiteralPath $candidate -PathType Leaf -ErrorAction SilentlyContinue) { return $candidate }
+    }
+    return $null
+}
+if (-not $NgrokExe) { $NgrokExe = Find-NgrokExecutable }
+if (-not $NgrokExe) { throw 'ngrok.exe を自動検出できませんでした。ngrok がインストールされていることを確認してください。サービスは未登録です。' }
+Write-Host "ngrok.exe detected: $NgrokExe"
 if (-not $NodeExe) { $cmd = Get-Command node.exe -ErrorAction SilentlyContinue; if ($cmd) { $NodeExe = $cmd.Source } else { $NodeExe = Join-Path $env:USERPROFILE '.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe' } }
-if (-not $ConfigPath) { $ConfigPath = Join-Path $env:LOCALAPPDATA 'ngrok\ngrok.yml' }
-foreach ($p in @($NgrokExe,$NodeExe,$ConfigPath)) { if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "File not found: $p" } }
+if (-not $ConfigPath) {
+    $configCandidates = @(
+        (Join-Path $env:LOCALAPPDATA 'ngrok\ngrok.yml'),
+        (Join-Path $env:USERPROFILE '.ngrok2\ngrok.yml')
+    )
+    $packageRoot = Join-Path $env:LOCALAPPDATA 'Packages'
+    foreach ($package in @(Get-ChildItem -LiteralPath $packageRoot -Directory -Filter '*ngrok*' -ErrorAction SilentlyContinue)) {
+        $configCandidates += Join-Path $package.FullName 'LocalCache\Local\ngrok\ngrok.yml'
+    }
+    $ConfigPath = $configCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf -ErrorAction SilentlyContinue } | Select-Object -First 1
+}
+if (-not $ConfigPath) { throw 'ngrok の認証設定が見つかりません。通常の PowerShell で認証設定を確認してください。' }
+foreach ($p in @($NgrokExe,$NodeExe,$ConfigPath)) {
+    if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "File not found: $p" }
+}
 & $NgrokExe config check --config $ConfigPath
 if ($LASTEXITCODE -ne 0) { throw 'ngrok configuration check failed.' }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'

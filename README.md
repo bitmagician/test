@@ -1,12 +1,14 @@
 # 食品管理アプリ — たべもの帳
 
-バージョン 1.0.1。スマートフォン向けの食品在庫管理Webアプリです。
+バージョン 1.0.2。スマートフォン向けの食品在庫管理Webアプリです。
 
 ## 起動方法
 
 1. `setup/windows-service/install-service.cmd` を初回のみ実行して、Windowsサービスを登録・起動します。
 2. ブラウザーで `http://localhost:8000` を開きます。
 3. スマートフォンから利用する場合は、ngrok の HTTPS 公開URLを開きます。
+
+サービスの起動は setup/windows-service/start-service.cmd、停止は setup/windows-service/stop-service.cmd を実行します。登録解除は setup/windows-service/uninstall-service.cmd を実行します。アプリ本体のソースコードは削除されません。
 
 ## 機能
 
