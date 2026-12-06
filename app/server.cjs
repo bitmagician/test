@@ -26,7 +26,7 @@ async function lookupProduct(code, res) {
     const response = await fetch(
       `https://world.openfoodfacts.org/api/v2/product/${code}?fields=${fields}`,
       {
-        headers: { 'User-Agent': 'TabemonoCho/1.06 (https://github.com/bitmagician/test)' },
+        headers: { 'User-Agent': 'TabemonoCho/1.0.1 (https://github.com/bitmagician/test)' },
         signal: AbortSignal.timeout(10000),
       },
     );

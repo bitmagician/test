@@ -1,12 +1,12 @@
 # 食品管理アプリ — たべもの帳
 
-バージョン 1.0.0。スマートフォン向けの食品在庫管理Webアプリです。
+バージョン 1.0.1。スマートフォン向けの食品在庫管理Webアプリです。
 
 ## 起動方法
 
-1. `start-server.cmd` を実行して、Node.js のWebサーバーを起動します。
+1. `setup/windows-service/install-service.cmd` を初回のみ実行して、Windowsサービスを登録・起動します。
 2. ブラウザーで `http://localhost:8000` を開きます。
-3. スマートフォンから利用する場合は、カメラを使用できる HTTPS の接続環境を用意します。
+3. スマートフォンから利用する場合は、ngrok の HTTPS 公開URLを開きます。
 
 ## 機能
 
@@ -16,16 +16,22 @@
 - 食品写真1枚、食品名、任意の期限、数量（増減ボタン）、メモの登録・編集・削除
 - 保管場所ごとの管理と、期限3日前からの通知・期限切れ一覧
 
+## フォルダ構成
+
+- app/: アプリ本体と動作テスト
+- setup/windows-service/: Windowsサービス登録・解除用ファイル
+- docs/: 仕様・設計資料
+
 ## ファイル構成
 
 | ファイル | 役割 |
 | --- | --- |
-| `index.html` | 画面構成 |
-| `style.css` | デザイン |
-| `app.js` | 画面操作、カメラ、期限OCR、バーコード照合、在庫管理 |
-| `server.cjs` | Web配信、商品データベース照会 |
-| `start-server.cmd` | Windows向け起動スクリプト |
-| `test.cjs` | 自動テスト。`node test.cjs` で実行 |
+| `app/index.html` | 画面構成 |
+| `app/style.css` | デザイン |
+| `app/app.js` | 画面操作、カメラ、期限OCR、バーコード照合、在庫管理 |
+| `app/server.cjs` | Web配信、商品データベース照会 |
+| `setup/windows-service/install-service.cmd` | Windowsサービスの登録・起動スクリプト |
+| `app/test.cjs` | 自動テスト。`node app/test.cjs` で実行 |
 
 ## データと利用上の注意
 
