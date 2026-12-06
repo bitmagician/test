@@ -5,13 +5,13 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="theme-color" content="#f5f7f1" />
     <title>食品管理アプリ | たべもの帳</title>
-    <link rel="stylesheet" href="style.css?v=0.0.5" />
+    <link rel="stylesheet" href="style.css?v=0.0.6" />
   </head>
   <body>
     <header>
       <div class="brand">
         <span class="logo">葉</span>
-        <div>たべもの帳<small>食品管理アプリ · Ver. 0.0.5</small></div>
+        <div>たべもの帳<small>食品管理アプリ · Ver. 0.0.6</small></div>
       </div>
       <button class="ghost" id="notify">🔔 通知</button>
     </header>
@@ -123,16 +123,14 @@
           <summary>読み取った文字を確認</summary>
           <pre id="ocrText"></pre>
         </details>
-        <p class="muted">
-          期限の印字や食品の全体写真を追加してください。枚数制限は設けていません。
-        </p>
+        <p class="muted">食品の全体写真を1枚登録できます。撮影し直すと写真を置き換えます。</p>
         <div class="photo-toolbar">
           <button type="button" class="primary" id="addCamera">📷 写真を撮る</button
           ><label class="library"
-            >写真を追加<input id="photoFiles" type="file" accept="image/*" multiple
+            >写真を選択<input id="photoFiles" type="file" accept="image/*"
           /></label>
         </div>
-        <p id="photoCount" class="muted"></p>
+
         <div id="photoGallery" class="photo-gallery"></div>
         <div class="row">
           <label
@@ -143,9 +141,23 @@
               <option>常温</option>
               <option>その他</option>
             </select></label
-          ><label
-            >数量<input id="quantity" type="number" min="1" max="999" value="1" required
-          /></label>
+          >
+          <div class="field-block quantity-field">
+            <label for="quantity">数量</label>
+            <div class="quantity-stepper">
+              <button type="button" id="quantityMinus" aria-label="数量を1減らす">−</button>
+              <input
+                id="quantity"
+                type="number"
+                min="1"
+                max="999"
+                value="1"
+                readonly
+                aria-label="数量"
+              />
+              <button type="button" id="quantityPlus" aria-label="数量を1増やす">＋</button>
+            </div>
+          </div>
         </div>
         <label>メモ<textarea id="memo" rows="2" placeholder="任意"></textarea></label
         ><button class="primary full" type="submit">保存する</button>
@@ -161,11 +173,9 @@
         <video id="cameraVideo" autoplay muted playsinline></video>
         <div class="camera-guide" aria-hidden="true"></div>
       </div>
-      <button class="primary full" type="button" id="cameraCapture" disabled>
-        📷 撮影して追加
-      </button>
+      <button class="primary full" type="button" id="cameraCapture" disabled>📷 撮影する</button>
     </dialog>
     <div id="toast" role="status" class="toast" hidden></div>
-    <script src="app.js?v=0.0.5"></script>
+    <script src="app.js?v=0.0.6"></script>
   </body>
 </html>

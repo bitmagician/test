@@ -658,3 +658,45 @@ select:focus-visible {
 .camera-frame[data-mode='date'] {
   aspect-ratio: 3/1;
 }
+
+/* Quantity stepper */
+.quantity-stepper {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+  margin-top: 5px;
+}
+.quantity-stepper button {
+  flex: 0 0 39px;
+  border: 1px solid #d2e1d1;
+  border-radius: 10px;
+  background: #e8f2e8;
+  color: #347252;
+  font-size: 21px;
+  font-weight: 700;
+}
+.quantity-stepper button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.quantity-stepper input {
+  flex: 1;
+  min-width: 0;
+  width: 0 !important;
+  text-align: center;
+  margin: 0 !important;
+  padding: 10px 2px !important;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.quantity-stepper input::-webkit-inner-spin-button,
+.quantity-stepper input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.photo-gallery {
+  grid-template-columns: minmax(0, 1fr);
+}
+.photo-tile {
+  width: min(180px, 100%);
+}

@@ -178,3 +178,23 @@ assert.equal(
   '2027-03-15',
 );
 console.log('4 low contrast and mixed text tests passed');
+const quantityStart = js.indexOf('function clampQuantity('),
+  quantityEnd = js.indexOf('function resetScan()', quantityStart);
+vm.runInContext(js.slice(quantityStart, quantityEnd), ctx);
+assert.equal(run('clampQuantity(0)'), 1);
+assert.equal(run('clampQuantity(1000)'), 999);
+assert.equal(run('clampQuantity(2)'), 2);
+const quantityFields = {
+  quantity: { value: 1 },
+  quantityMinus: { disabled: false },
+  quantityPlus: { disabled: false },
+};
+ctx.$ = (id) => quantityFields[id];
+run('setQuantity(1)');
+assert.equal(quantityFields.quantityMinus.disabled, true);
+run('setQuantity(2)');
+assert.equal(quantityFields.quantity.value, 2);
+assert.equal(quantityFields.quantityMinus.disabled, false);
+run('setQuantity(999)');
+assert.equal(quantityFields.quantityPlus.disabled, true);
+console.log('7 quantity stepper tests passed');

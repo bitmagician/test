@@ -224,27 +224,33 @@ async function makeThumbnail(data) {
   }
 }
 function preview() {
-  $('photoCount').textContent = `${photos.length} 枚の写真`;
-  $('photoGallery').replaceChildren(
-    ...photos.map((data, i) => {
-      const tile = el('div', 'photo-tile'),
-        img = el('img'),
-        remove = el('button', '', '×'),
-        num = el('small', '', `${i + 1}枚目`);
-      img.src = data;
-      img.alt = `写真 ${i + 1}`;
-      remove.type = 'button';
-      remove.setAttribute('aria-label', `${i + 1}枚目を削除`);
-      remove.onclick = () => {
-        scanToken++;
-        photos.splice(i, 1);
-        resetScan();
-        preview();
-      };
-      tile.append(img, num, remove);
-      return tile;
-    }),
-  );
+  const gallery = $('photoGallery');
+  gallery.replaceChildren();
+  if (!photos[0]) return;
+  const tile = el('div', 'photo-tile');
+  const img = el('img');
+  const remove = el('button', '', '×');
+  img.src = photos[0];
+  img.alt = '食品写真';
+  remove.type = 'button';
+  remove.setAttribute('aria-label', '写真を削除');
+  remove.onclick = () => {
+    scanToken++;
+    photos = [];
+    resetScan();
+    preview();
+  };
+  tile.append(img, remove);
+  gallery.append(tile);
+}
+function clampQuantity(value) {
+  return Math.min(999, Math.max(1, Math.round(Number(value) || 1)));
+}
+function setQuantity(value) {
+  const quantity = clampQuantity(value);
+  $('quantity').value = quantity;
+  $('quantityMinus').disabled = quantity <= 1;
+  $('quantityPlus').disabled = quantity >= 999;
 }
 function resetScan() {
   $('scanStatus').textContent = '';
@@ -264,7 +270,7 @@ async function openEditor(f) {
   );
   $('type').value = f?.type || '賞味期限';
   $('location').value = f?.location || '冷蔵';
-  $('quantity').value = f?.quantity || 1;
+  setQuantity(f?.quantity || 1);
   $('memo').value = f?.memo || '';
   resetScan();
   currentCodes = Array.isArray(f?.barcodes) ? [...f.barcodes] : [];
@@ -312,23 +318,20 @@ async function compress(file) {
     bitmap?.close();
   }
 }
-$('photoFiles').onchange = async (e) => {
-  const files = [...e.target.files];
-  if (!files.length) return;
+$('photoFiles').onchange = async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
   const token = ++scanToken;
-  resetScan();
-  for (const file of files) {
-    try {
-      const data = await compress(file);
-      if (token !== scanToken) return;
-      photos.push(data);
-      preview();
-    } catch {
-      toast('一部の画像を読み込めませんでした');
-    }
-  }
-  if (token === scanToken) {
-    e.target.value = '';
+  try {
+    const data = await compress(file);
+    if (token !== scanToken) return;
+    photos = [data];
+    resetScan();
+    preview();
+  } catch {
+    toast('画像を読み込めませんでした');
+  } finally {
+    event.target.value = '';
   }
 };
 // Capture the exact live video frame rather than asking the OS camera to
@@ -360,11 +363,7 @@ async function startCamera(side) {
     side === 'barcode' ? 'バーコード読み取り' : side === 'date' ? '期限日読み取り' : 'カメラ撮影';
   $('cameraStatus').textContent = 'カメラを準備しています…';
   $('cameraCapture').textContent =
-    side === 'barcode'
-      ? '▥ 撮影して検索'
-      : side === 'date'
-        ? '📷 撮影して読み取る'
-        : '📷 撮影して追加';
+    side === 'barcode' ? '▥ 撮影して検索' : side === 'date' ? '📷 撮影して読み取る' : '📷 撮影する';
   dialog.showModal();
   try {
     if (!navigator.mediaDevices?.getUserMedia)
@@ -508,12 +507,11 @@ $('cameraCapture').onclick = async () => {
       chooseBarcodes(codes);
       return;
     }
-    photos.push(data);
+    photos = [data];
     scanToken++;
     resetScan();
     preview();
-    $('cameraStatus').textContent =
-      `${photos.length} 枚追加済み。続けて撮影できます。終わったら右上の×を押してください。`;
+    closeCamera();
   } catch {
     $('cameraStatus').textContent =
       '映像を撮影できませんでした。少し待ってから再試行してください。';
@@ -1382,7 +1380,7 @@ $('foodForm').onsubmit = async (e) => {
     datePrecision: 'day',
     type: $('type').value,
     location: $('location').value,
-    quantity: Number($('quantity').value),
+    quantity: clampQuantity($('quantity').value),
     memo: $('memo').value.trim(),
     photoKey: crypto.randomUUID?.() || String(Date.now()) + Math.random(),
     thumbnail: await makeThumbnail(savedImages[0]),
@@ -1406,6 +1404,8 @@ $('foodForm').onsubmit = async (e) => {
     checkNotifications();
   }
 };
+$('quantityMinus').onclick = () => setQuantity(Number($('quantity').value) - 1);
+$('quantityPlus').onclick = () => setQuantity(Number($('quantity').value) + 1);
 $('name').oninput = () => $('name').setCustomValidity('');
 $('close').onclick = () => $('editor').close();
 $('editor').addEventListener('close', () => {
