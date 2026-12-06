@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict'), fs=require('node:fs'), vm=require('node:vm');
+const js=fs.readFileSync('app.js','utf8');
+const ctx=vm.createContext({});
+const start=js.indexOf('const localDate='), end=js.indexOf('function persist');
+vm.runInContext(js.slice(start,end),ctx);
+const start2=js.indexOf('function extractDate'), end2=js.indexOf('let ocrLoader');
+vm.runInContext(js.slice(start2,end2),ctx);
+const run=s=>vm.runInContext(s,ctx);
+assert.equal(run("days('2026-12-09',new Date(2026,11,6))"),3);
+assert.equal(run("days('2026-12-05',new Date(2026,11,6))"),-1);
+assert.equal(run("days('2026-12-06',new Date(2026,11,6))"),0);
+assert.equal(run("extractDate('製造日 2026.11.01\\n賞味期限 ２０２６年１２月９日')"),'2026-12-09');
+assert.equal(run("extractDate('賞味期限 26/12/09')"),'2026-12-09');
+assert.equal(run("extractDate('賞味期限 2026/02/30')"),'');
+assert.equal(run("extractName('商品名：北海道牛乳')"),'北海道牛乳');
+assert.equal(run("extractName('原材料名：生乳\\n北海道牛乳')"),'北海道牛乳');
+console.log('8 tests passed');
