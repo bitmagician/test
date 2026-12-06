@@ -1118,6 +1118,21 @@ function productFoodCandidates(product) {
     ...text.map((c) => ({ ...c, score: 200 + c.score / 10, source: '商品データベース' })),
     ...tagMatches,
   ];
+  // A successful barcode lookup must still be useful for foods outside our dictionary.
+  // Prefer the database's generic food name; fall back to its actual product name.
+  const fallbackName = [
+    product.generic_name_ja,
+    product.product_name_ja,
+    product.generic_name,
+    product.product_name,
+  ].find((name) => typeof name === 'string' && name.trim());
+  if (fallbackName) {
+    candidates.push({
+      value: fallbackName.trim().slice(0, 100),
+      score: 140,
+      source: '商品データベースに登録された名称',
+    });
+  }
   return candidates;
 }
 function mergeFoodCandidates(...groups) {

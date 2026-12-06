@@ -141,3 +141,21 @@ assert.equal(run("status({date:''})"), 'unknown');
 assert.equal(run("displayDeadline({date:''})"), '未登録');
 assert.ok(Number.isNaN(run("days('')")));
 console.log('3 optional date tests passed');
+assert.equal(
+  run(
+    "productFoodCandidates({product_name_ja:'ピーナッツクリーム'}).some(c=>c.value==='ピーナッツクリーム'&&c.source==='商品データベースに登録された名称')",
+  ),
+  true,
+);
+assert.equal(
+  run("productFoodCandidates({product_name_ja:'特製マロンペースト'})[0].value"),
+  '特製マロンペースト',
+);
+assert.equal(
+  run(
+    "productFoodCandidates({generic_name_ja:'栗ペースト',product_name_ja:'特製マロンペースト'})[0].value",
+  ),
+  '栗ペースト',
+);
+assert.equal(run('productFoodCandidates({}).length'), 0);
+console.log('4 product name fallback tests passed');
