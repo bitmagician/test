@@ -434,12 +434,21 @@ async function readDatePhoto(data) {
     const T = await loadOCR();
     worker = await T.createWorker('jpn+eng', 1);
     const results = [];
-    for (const [mode, image] of [
-      ['7', data],
-      ['6', await enhancePhoto(data).catch(() => data)],
-    ]) {
+    const passes = [
+      { mode: '7', image: () => data },
+      { mode: '6', image: () => enhancePhoto(data, 'contrast') },
+      { mode: '11', image: () => enhancePhoto(data, 'adaptive') },
+    ];
+    for (const [index, pass] of passes.entries()) {
       if (token !== scanToken) return;
-      await worker.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1' });
+      $('scanStatus').textContent = `期限日の文字を読み取り中… ${index + 1}/${passes.length}`;
+      const image = await Promise.resolve()
+        .then(pass.image)
+        .catch(() => data);
+      await worker.setParameters({
+        tessedit_pageseg_mode: pass.mode,
+        preserve_interword_spaces: '1',
+      });
       results.push((await worker.recognize(image)).data.text);
     }
     if (token !== scanToken) return;
@@ -594,22 +603,82 @@ function rankCandidates(results, extract) {
       b.score + Math.min(30, (b.votes - 1) * 10) - (a.score + Math.min(30, (a.votes - 1) * 10)),
   );
 }
-async function enhancePhoto(data) {
+// Stretch the actual brightness range, then optionally use a local threshold.
+// A local threshold handles pale ink, shadows and uneven packaging backgrounds.
+function stretchGrayscale(gray) {
+  const histogram = new Uint32Array(256);
+  for (const value of gray) histogram[value]++;
+  function percentile(fraction) {
+    const target = Math.max(1, Math.ceil(gray.length * fraction));
+    let count = 0;
+    for (let value = 0; value < 256; value++) {
+      count += histogram[value];
+      if (count >= target) return value;
+    }
+    return 255;
+  }
+  const low = percentile(0.01),
+    high = percentile(0.99),
+    median = percentile(0.5);
+  const range = high - low;
+  const invert = median < 110;
+  return Uint8Array.from(gray, (value) => {
+    const stretched = range >= 8 ? Math.round(((value - low) * 255) / range) : value;
+    const clamped = Math.max(0, Math.min(255, stretched));
+    return invert ? 255 - clamped : clamped;
+  });
+}
+function adaptiveThreshold(gray, width, height) {
+  const stride = width + 1;
+  const sum = new Uint32Array(stride * (height + 1));
+  for (let y = 0; y < height; y++) {
+    let running = 0;
+    for (let x = 0; x < width; x++) {
+      running += gray[y * width + x];
+      sum[(y + 1) * stride + x + 1] = sum[y * stride + x + 1] + running;
+    }
+  }
+  const radius = Math.max(8, Math.round(height / 22));
+  const result = new Uint8Array(gray.length);
+  for (let y = 0; y < height; y++) {
+    const top = Math.max(0, y - radius),
+      bottom = Math.min(height, y + radius + 1);
+    for (let x = 0; x < width; x++) {
+      const left = Math.max(0, x - radius),
+        right = Math.min(width, x + radius + 1);
+      const area = (bottom - top) * (right - left);
+      const mean =
+        (sum[bottom * stride + right] -
+          sum[top * stride + right] -
+          sum[bottom * stride + left] +
+          sum[top * stride + left]) /
+        area;
+      result[y * width + x] = gray[y * width + x] < mean - 10 ? 0 : 255;
+    }
+  }
+  return result;
+}
+async function enhancePhoto(data, mode = 'contrast') {
   const img = new Image();
   img.src = data;
   await img.decode();
-  const canvas = document.createElement('canvas'),
-    scale = Math.min(1.7, 2800 / Math.max(img.naturalWidth, img.naturalHeight));
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(2.4, 3000 / Math.max(img.naturalWidth, img.naturalHeight));
   canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
   canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-  const c = canvas.getContext('2d');
+  const c = canvas.getContext('2d', { willReadFrequently: true });
   c.drawImage(img, 0, 0, canvas.width, canvas.height);
-  const pixels = c.getImageData(0, 0, canvas.width, canvas.height),
-    p = pixels.data;
-  for (let i = 0; i < p.length; i += 4) {
-    const gray = p[i] * 0.299 + p[i + 1] * 0.587 + p[i + 2] * 0.114;
-    const v = Math.max(0, Math.min(255, (gray - 128) * 1.65 + 128));
-    p[i] = p[i + 1] = p[i + 2] = v;
+  const pixels = c.getImageData(0, 0, canvas.width, canvas.height);
+  const p = pixels.data,
+    gray = new Uint8Array(canvas.width * canvas.height);
+  for (let i = 0; i < gray.length; i++) {
+    const offset = i * 4;
+    gray[i] = Math.round(p[offset] * 0.299 + p[offset + 1] * 0.587 + p[offset + 2] * 0.114);
+  }
+  let output = stretchGrayscale(gray);
+  if (mode === 'adaptive') output = adaptiveThreshold(output, canvas.width, canvas.height);
+  for (let i = 0; i < output.length; i++) {
+    p[i * 4] = p[i * 4 + 1] = p[i * 4 + 2] = output[i];
   }
   c.putImageData(pixels, 0, 0);
   return canvas.toDataURL('image/png');

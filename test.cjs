@@ -159,3 +159,22 @@ assert.equal(
 );
 assert.equal(run('productFoodCandidates({}).length'), 0);
 console.log('4 product name fallback tests passed');
+assert.deepEqual(
+  Array.from(run('stretchGrayscale(new Uint8Array([180,180,210,210]))')),
+  [0, 0, 255, 255],
+);
+assert.deepEqual(
+  Array.from(run('stretchGrayscale(new Uint8Array([25,25,25,75]))')),
+  [255, 255, 255, 0],
+);
+assert.deepEqual(
+  Array.from(run('adaptiveThreshold(new Uint8Array([220,220,220,220,170,220,220,220,220]),3,3)')),
+  [255, 255, 255, 255, 0, 255, 255, 255, 255],
+);
+assert.equal(
+  run(
+    "rankCandidates(['製造日 2026.12.01\\n賞味期限 2027.03.15','2027.03.15','2027.03.15'],dateCandidates)[0].value",
+  ),
+  '2027-03-15',
+);
+console.log('4 low contrast and mixed text tests passed');
