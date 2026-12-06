@@ -1,8 +1,171 @@
 <!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f5f7f1"><title>食品管理アプリ | たべもの帳</title><link rel="stylesheet" href="style.css?v=0.0.2"></head><body>
-<header><div class="brand"><span class="logo">葉</span><div>たべもの帳<small>食品管理アプリ · Ver. 0.0.2</small></div></div><button class="ghost" id="notify">🔔 通知</button></header>
-<main><section class="hero"><div><p class="eyebrow">MY FOOD INVENTORY</p><h1>おいしいうちに、<br>食べきろう。</h1><p>冷蔵庫にある食品と賞味期限を、ひと目で管理。</p></div><div class="hero-icon" aria-hidden="true">🥬</div></section>
-<section class="stats" aria-label="在庫概要"><button data-filter="all" class="stat"><span>登録食品</span><strong id="count">0</strong><small>点</small></button><button data-filter="soon" class="stat amber"><span>期限まで3日以内</span><strong id="soon">0</strong><small>点</small></button><button data-filter="expired" class="stat red"><span>期限切れ</span><strong id="expired">0</strong><small>点</small></button></section>
-<section class="inventory"><div class="section-head"><div><p class="eyebrow">YOUR STOCK</p><h2>食品一覧</h2></div><button id="add" class="primary">＋ 食品を登録</button></div><div class="filters" id="filters" aria-label="保管場所"></div><div class="list-head"><span id="result"></span><label>並び替え <select id="sort"><option value="date">期限が近い順</option><option value="new">登録順</option><option value="name">食品名順</option></select></label></div><div id="items" class="items"></div></section></main>
-<footer>たべもの帳 · 食品を無駄なく、毎日をおいしく。</footer>
-<dialog id="editor"><form id="foodForm"><div class="dialog-head"><div><p class="eyebrow">RECORD FOOD</p><h2 id="formTitle">食品を登録</h2></div><button type="button" class="close" id="close" aria-label="閉じる">×</button></div><div class="field-block"><label for="name">食品名 <span class="required">必須</span></label><div class="inline-field"><input id="name" required maxlength="100" placeholder="例：納豆、豆腐、牛乳"><button type="button" class="field-button" id="barcodeCamera" aria-label="バーコードを撮影"><span class="barcode-icon" aria-hidden="true"></span><small>バーコード</small></button></div><div id="productMatch" class="muted" role="status"></div><div id="ocrCandidates"></div><details class="manual-barcode"><summary>バーコード番号を入力・写真から検索</summary><div class="barcode-input"><input id="barcodeNumber" type="text" inputmode="numeric" autocomplete="off" placeholder="JANコード（8・13桁など）" aria-label="JANコード"><button type="button" class="secondary" id="barcodeSearch">検索</button></div><button type="button" class="secondary" id="barcodePhotos">追加した写真からバーコードを探す</button></details></div><div class="row deadline-row"><label>期限の種類<select id="type"><option>賞味期限</option><option>消費期限</option></select></label><div class="field-block"><label for="date" id="dateLabel">期限日</label><div class="inline-field date-field"><input id="date" type="date"><button type="button" class="field-button" id="dateCamera" aria-label="期限日をカメラで読み取る">📷</button></div></div></div><p class="muted" id="scanStatus" role="status"></p><details id="ocrDetails" hidden><summary>読み取った文字を確認</summary><pre id="ocrText"></pre></details><p class="muted">期限の印字や食品の全体写真を追加してください。枚数制限は設けていません。</p><div class="photo-toolbar"><button type="button" class="primary" id="addCamera">📷 写真を撮る</button><label class="library">写真を追加<input id="photoFiles" type="file" accept="image/*" multiple></label></div><p id="photoCount" class="muted"></p><div id="photoGallery" class="photo-gallery"></div><div class="row"><label>保管場所<select id="location"><option>冷蔵</option><option>野菜室</option><option>冷凍</option><option>常温</option><option>その他</option></select></label><label>数量<input id="quantity" type="number" min="1" max="999" value="1" required></label></div><label>メモ<textarea id="memo" rows="2" placeholder="任意"></textarea></label><button class="primary full" type="submit">保存する</button></form></dialog><dialog id="cameraDialog"><div class="dialog-head"><h2 id="cameraTitle">カメラ撮影</h2><button type="button" class="close" id="cameraClose" aria-label="カメラを閉じる">×</button></div><p class="muted" id="cameraStatus" role="status">カメラを準備しています…</p><div id="cameraFrame" class="camera-frame"><video id="cameraVideo" autoplay muted playsinline></video><div class="camera-guide" aria-hidden="true"></div></div><button class="primary full" type="button" id="cameraCapture" disabled>📷 撮影して追加</button></dialog><div id="toast" role="status" class="toast" hidden></div><script src="app.js?v=0.0.2"></script></body></html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#f5f7f1" />
+    <title>食品管理アプリ | たべもの帳</title>
+    <link rel="stylesheet" href="style.css?v=0.0.3" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="logo">葉</span>
+        <div>たべもの帳<small>食品管理アプリ · Ver. 0.0.3</small></div>
+      </div>
+      <button class="ghost" id="notify">🔔 通知</button>
+    </header>
+    <main>
+      <section class="hero">
+        <div>
+          <p class="eyebrow">MY FOOD INVENTORY</p>
+          <h1>おいしいうちに、<br />食べきろう。</h1>
+          <p>冷蔵庫にある食品と賞味期限を、ひと目で管理。</p>
+        </div>
+        <div class="hero-icon" aria-hidden="true">🥬</div>
+      </section>
+      <section class="stats" aria-label="在庫概要">
+        <button data-filter="all" class="stat">
+          <span>登録食品</span><strong id="count">0</strong><small>点</small></button
+        ><button data-filter="soon" class="stat amber">
+          <span>期限まで3日以内</span><strong id="soon">0</strong><small>点</small></button
+        ><button data-filter="expired" class="stat red">
+          <span>期限切れ</span><strong id="expired">0</strong><small>点</small>
+        </button>
+      </section>
+      <section class="inventory">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">YOUR STOCK</p>
+            <h2>食品一覧</h2>
+          </div>
+          <button id="add" class="primary">＋ 食品を登録</button>
+        </div>
+        <div class="filters" id="filters" aria-label="保管場所"></div>
+        <div class="list-head">
+          <span id="result"></span
+          ><label
+            >並び替え
+            <select id="sort">
+              <option value="date">期限が近い順</option>
+              <option value="new">登録順</option>
+              <option value="name">食品名順</option>
+            </select></label
+          >
+        </div>
+        <div id="items" class="items"></div>
+      </section>
+    </main>
+    <footer>たべもの帳 · 食品を無駄なく、毎日をおいしく。</footer>
+    <dialog id="editor">
+      <form id="foodForm">
+        <div class="dialog-head">
+          <div>
+            <p class="eyebrow">RECORD FOOD</p>
+            <h2 id="formTitle">食品を登録</h2>
+          </div>
+          <button type="button" class="close" id="close" aria-label="閉じる">×</button>
+        </div>
+        <div class="field-block">
+          <label for="name">食品名 <span class="required">必須</span></label>
+          <div class="inline-field">
+            <input id="name" required maxlength="100" placeholder="例：納豆、豆腐、牛乳" /><button
+              type="button"
+              class="field-button"
+              id="barcodeCamera"
+              aria-label="バーコードを撮影"
+            >
+              <span class="barcode-icon" aria-hidden="true"></span><small>バーコード</small>
+            </button>
+          </div>
+          <div id="productMatch" class="muted" role="status"></div>
+          <div id="ocrCandidates"></div>
+          <details class="manual-barcode">
+            <summary>バーコード番号を入力・写真から検索</summary>
+            <div class="barcode-input">
+              <input
+                id="barcodeNumber"
+                type="text"
+                inputmode="numeric"
+                autocomplete="off"
+                placeholder="JANコード（8・13桁など）"
+                aria-label="JANコード"
+              /><button type="button" class="secondary" id="barcodeSearch">検索</button>
+            </div>
+            <button type="button" class="secondary" id="barcodePhotos">
+              追加した写真からバーコードを探す
+            </button>
+          </details>
+        </div>
+        <div class="row deadline-row">
+          <label
+            >期限の種類<select id="type">
+              <option>賞味期限</option>
+              <option>消費期限</option>
+            </select></label
+          >
+          <div class="field-block">
+            <label for="date" id="dateLabel">期限日</label>
+            <div class="inline-field date-field">
+              <input id="date" type="date" /><button
+                type="button"
+                class="field-button"
+                id="dateCamera"
+                aria-label="期限日をカメラで読み取る"
+              >
+                📷
+              </button>
+            </div>
+          </div>
+        </div>
+        <p class="muted" id="scanStatus" role="status"></p>
+        <details id="ocrDetails" hidden>
+          <summary>読み取った文字を確認</summary>
+          <pre id="ocrText"></pre>
+        </details>
+        <p class="muted">
+          期限の印字や食品の全体写真を追加してください。枚数制限は設けていません。
+        </p>
+        <div class="photo-toolbar">
+          <button type="button" class="primary" id="addCamera">📷 写真を撮る</button
+          ><label class="library"
+            >写真を追加<input id="photoFiles" type="file" accept="image/*" multiple
+          /></label>
+        </div>
+        <p id="photoCount" class="muted"></p>
+        <div id="photoGallery" class="photo-gallery"></div>
+        <div class="row">
+          <label
+            >保管場所<select id="location">
+              <option>冷蔵</option>
+              <option>野菜室</option>
+              <option>冷凍</option>
+              <option>常温</option>
+              <option>その他</option>
+            </select></label
+          ><label
+            >数量<input id="quantity" type="number" min="1" max="999" value="1" required
+          /></label>
+        </div>
+        <label>メモ<textarea id="memo" rows="2" placeholder="任意"></textarea></label
+        ><button class="primary full" type="submit">保存する</button>
+      </form>
+    </dialog>
+    <dialog id="cameraDialog">
+      <div class="dialog-head">
+        <h2 id="cameraTitle">カメラ撮影</h2>
+        <button type="button" class="close" id="cameraClose" aria-label="カメラを閉じる">×</button>
+      </div>
+      <p class="muted" id="cameraStatus" role="status">カメラを準備しています…</p>
+      <div id="cameraFrame" class="camera-frame">
+        <video id="cameraVideo" autoplay muted playsinline></video>
+        <div class="camera-guide" aria-hidden="true"></div>
+      </div>
+      <button class="primary full" type="button" id="cameraCapture" disabled>
+        📷 撮影して追加
+      </button>
+    </dialog>
+    <div id="toast" role="status" class="toast" hidden></div>
+    <script src="app.js?v=0.0.3"></script>
+  </body>
+</html>

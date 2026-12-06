@@ -1,155 +1,1393 @@
 'use strict';
-const $=id=>document.getElementById(id), KEY='tabemono-v1', locations=['冷蔵','野菜室','冷凍','常温','その他'];
-let foods=[];try{foods=JSON.parse(localStorage.getItem(KEY)||'[]');if(!Array.isArray(foods))foods=[];else foods=foods.map(f=>f.datePrecision==='month'&&f.date?{...f,date:f.date.slice(0,7)+'-01'}:f)}catch{}let filter='all',editing=null,photos=[],toastTimer,scanToken=0;
-const localDate=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-function days(date,now=new Date()){if(!date)return NaN;const [y,m,d]=date.split('-').map(Number);return Math.round((Date.UTC(y,m-1,d)-Date.UTC(now.getFullYear(),now.getMonth(),now.getDate()))/86400000)}
-const status=f=>!f.date?'unknown':days(f.date)<0?'expired':days(f.date)<=3?'soon':'fresh';
-function monthStart(value){const [y,m]=value.split('-').map(Number);if(!y||m<1||m>12)return '';return localDate(new Date(y,m-1,1))}
-function displayDeadline(food){if(!food.date)return '未登録';return (food.datePrecision==='month'?monthStart(food.date.slice(0,7)):food.date).replaceAll('-','/')}
-function setDatePrecision(month,value){const input=$('date');input.type='date';input.value=month&&value?monthStart(value.slice(0,7)):value||'';}
-function applyDateCandidate(candidate){setDatePrecision(candidate.precision==='month',candidate.value)}
-function persist(next){try{localStorage.setItem(KEY,JSON.stringify(next));foods=next;return true}catch{toast('保存できませんでした。写真を減らすか、端末の空き容量を確認してください。');return false}}
-function el(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e}
-function toast(msg){$('toast').textContent=msg;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,4500)}
-function render(){const counts={all:foods.length,soon:foods.filter(f=>status(f)==='soon').length,expired:foods.filter(f=>status(f)==='expired').length};$('count').textContent=counts.all;$('soon').textContent=counts.soon;$('expired').textContent=counts.expired;const filters=[['all','すべて'],...locations.map(l=>[l,l]),['soon','期限間近'],['expired','期限切れ']];$('filters').replaceChildren(...filters.map(([id,label])=>{const b=el('button','filter'+(filter===id?' active':''),label);b.setAttribute('aria-pressed',filter===id);b.onclick=()=>{filter=id;render()};return b}));let list=foods.filter(f=>filter==='all'?status(f)!=='expired':filter==='soon'||filter==='expired'?status(f)===filter:f.location===filter&&status(f)!=='expired');const sort=$('sort').value;list.sort((a,b)=>sort==='new'?b.created-a.created:sort==='name'?a.name.localeCompare(b.name,'ja'):(a.date||'9999-99-99').localeCompare(b.date||'9999-99-99'));$('result').textContent=`${list.length} 件の食品`;$('items').replaceChildren();if(!list.length){const box=el('div','empty');box.append(el('div','',filter==='expired'?'✨':'🧺'),el('b','',filter==='expired'?'期限切れの食品はありません':'食品はまだありません'),el('span','',filter==='all'?'「食品を登録」から追加しましょう。':'この一覧に表示する食品はありません。'));$('items').append(box);return}for(const f of list){const card=el('article','card'),thumb=(f.thumbnail||f.photos?.[0]||f.front)?el('img','thumb'):el('div','thumb',{冷蔵:'🥛',野菜室:'🥦',冷凍:'🧊',常温:'🍞',その他:'🍽️'}[f.location]||'🍽️');if(f.thumbnail||f.photos?.[0]||f.front){thumb.src=f.thumbnail||f.photos?.[0]||f.front;thumb.alt='登録写真'}const info=el('div');const remaining=days(f.date),s=status(f);info.append(el('h3','',f.name),el('div','meta',`${f.location} ・ ${f.quantity}個 ・ ${f.type} ${displayDeadline(f)}`),el('span',`badge ${s}`,!f.date?'期限未登録':remaining<0?`${-remaining}日 超過`:remaining===0?'本日まで':`あと ${remaining} 日`));if(f.memo)info.append(el('div','meta',f.memo));const actions=el('div','actions');const edit=el('button','','編集');edit.onclick=()=>openEditor(f);const del=el('button','delete','削除');del.onclick=()=>{if(confirm(`「${f.name}」を削除しますか？`)&&persist(foods.filter(x=>x.id!==f.id))){if(f.photoKey)photoStore('readwrite',f.photoKey).catch(()=>{});render();toast('削除しました')}};actions.append(edit,del);card.append(thumb,info,actions);$('items').append(card)}}
-let photoDB;
-function getPhotoDB(){if(!photoDB)photoDB=new Promise((resolve,reject)=>{const req=indexedDB.open('tabemono-photos-v1',1);req.onupgradeneeded=()=>req.result.createObjectStore('photos');req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error)});return photoDB}
-async function photoStore(mode,id,data){const db=await getPhotoDB();return new Promise((resolve,reject)=>{const tx=db.transaction('photos',mode),store=tx.objectStore('photos'),req=mode==='readonly'?store.get(id):data===undefined?store.delete(id):store.put(data,id);tx.oncomplete=()=>resolve(req.result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error)})}
-async function makeThumbnail(data){if(!data)return '';try{const img=new Image();img.src=data;await img.decode();const c=document.createElement('canvas'),scale=Math.min(1,180/Math.max(img.naturalWidth,img.naturalHeight));c.width=Math.max(1,Math.round(img.naturalWidth*scale));c.height=Math.max(1,Math.round(img.naturalHeight*scale));c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.75)}catch{return ''}}
-function preview(){
-  $('photoCount').textContent=`${photos.length} 枚の写真`;
-  $('photoGallery').replaceChildren(...photos.map((data,i)=>{const tile=el('div','photo-tile'),img=el('img'),remove=el('button','','×'),num=el('small','',`${i+1}枚目`);img.src=data;img.alt=`写真 ${i+1}`;remove.type='button';remove.setAttribute('aria-label',`${i+1}枚目を削除`);remove.onclick=()=>{scanToken++;photos.splice(i,1);resetScan();preview()};tile.append(img,num,remove);return tile}));
+const $ = (id) => document.getElementById(id),
+  KEY = 'tabemono-v1',
+  locations = ['冷蔵', '野菜室', '冷凍', '常温', 'その他'];
+let foods = [];
+try {
+  foods = JSON.parse(localStorage.getItem(KEY) || '[]');
+  if (!Array.isArray(foods)) foods = [];
+  else
+    foods = foods.map((f) =>
+      f.datePrecision === 'month' && f.date ? { ...f, date: f.date.slice(0, 7) + '-01' } : f,
+    );
+} catch {}
+let filter = 'all',
+  editing = null,
+  photos = [],
+  toastTimer,
+  scanToken = 0;
+// --- 期限日・日付の処理 ---
+const localDate = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function days(date, now = new Date()) {
+  if (!date) return NaN;
+  const [y, m, d] = date.split('-').map(Number);
+  return Math.round(
+    (Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000,
+  );
 }
-function resetScan(){$('scanStatus').textContent='';$('dateCamera').disabled=false;$('ocrDetails').hidden=true}
-async function openEditor(f){const token=++scanToken;editing=f?.id||null;photos=Array.isArray(f?.photos)?[...f.photos]:[f?.front,f?.back].filter(Boolean);$('foodForm').reset();$('formTitle').textContent=f?'食品を編集':'食品を登録';$('name').value=f?.name||'';setDatePrecision(f?.datePrecision==='month',f?.datePrecision==='month'?f.date.slice(0,7):f?.date||'');$('type').value=f?.type||'賞味期限';$('location').value=f?.location||'冷蔵';$('quantity').value=f?.quantity||1;$('memo').value=f?.memo||'';resetScan();currentCodes=Array.isArray(f?.barcodes)?[...f.barcodes]:[];$('barcodeNumber').value=currentCodes[0]||'';$('productMatch').textContent='';$('ocrCandidates').replaceChildren();preview();$('editor').showModal();if(f?.photoKey){try{const saved=await photoStore('readonly',f.photoKey);if(token===scanToken){photos=saved||[];preview()}}catch{if(token===scanToken)toast('保存された写真を読み込めませんでした')}}}
+const status = (f) =>
+  !f.date ? 'unknown' : days(f.date) < 0 ? 'expired' : days(f.date) <= 3 ? 'soon' : 'fresh';
+function monthStart(value) {
+  const [y, m] = value.split('-').map(Number);
+  if (!y || m < 1 || m > 12) return '';
+  return localDate(new Date(y, m - 1, 1));
+}
+function displayDeadline(food) {
+  if (!food.date) return '未登録';
+  return (
+    food.datePrecision === 'month' ? monthStart(food.date.slice(0, 7)) : food.date
+  ).replaceAll('-', '/');
+}
+function setDatePrecision(month, value) {
+  const input = $('date');
+  input.type = 'date';
+  input.value = month && value ? monthStart(value.slice(0, 7)) : value || '';
+}
+function applyDateCandidate(candidate) {
+  setDatePrecision(candidate.precision === 'month', candidate.value);
+}
+// --- 在庫データと一覧表示 ---
+function persist(next) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(next));
+    foods = next;
+    return true;
+  } catch {
+    toast('保存できませんでした。写真を減らすか、端末の空き容量を確認してください。');
+    return false;
+  }
+}
+function el(tag, cls, txt) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt !== undefined) e.textContent = txt;
+  return e;
+}
+function toast(msg) {
+  $('toast').textContent = msg;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 4500);
+}
+function render() {
+  const counts = {
+    all: foods.length,
+    soon: foods.filter((f) => status(f) === 'soon').length,
+    expired: foods.filter((f) => status(f) === 'expired').length,
+  };
+  $('count').textContent = counts.all;
+  $('soon').textContent = counts.soon;
+  $('expired').textContent = counts.expired;
+  const filters = [
+    ['all', 'すべて'],
+    ...locations.map((l) => [l, l]),
+    ['soon', '期限間近'],
+    ['expired', '期限切れ'],
+  ];
+  $('filters').replaceChildren(
+    ...filters.map(([id, label]) => {
+      const b = el('button', 'filter' + (filter === id ? ' active' : ''), label);
+      b.setAttribute('aria-pressed', filter === id);
+      b.onclick = () => {
+        filter = id;
+        render();
+      };
+      return b;
+    }),
+  );
+  let list = foods.filter((f) =>
+    filter === 'all'
+      ? status(f) !== 'expired'
+      : filter === 'soon' || filter === 'expired'
+        ? status(f) === filter
+        : f.location === filter && status(f) !== 'expired',
+  );
+  const sort = $('sort').value;
+  list.sort((a, b) =>
+    sort === 'new'
+      ? b.created - a.created
+      : sort === 'name'
+        ? a.name.localeCompare(b.name, 'ja')
+        : (a.date || '9999-99-99').localeCompare(b.date || '9999-99-99'),
+  );
+  $('result').textContent = `${list.length} 件の食品`;
+  $('items').replaceChildren();
+  if (!list.length) {
+    const box = el('div', 'empty');
+    box.append(
+      el('div', '', filter === 'expired' ? '✨' : '🧺'),
+      el('b', '', filter === 'expired' ? '期限切れの食品はありません' : '食品はまだありません'),
+      el(
+        'span',
+        '',
+        filter === 'all'
+          ? '「食品を登録」から追加しましょう。'
+          : 'この一覧に表示する食品はありません。',
+      ),
+    );
+    $('items').append(box);
+    return;
+  }
+  for (const f of list) {
+    const card = el('article', 'card'),
+      thumb =
+        f.thumbnail || f.photos?.[0] || f.front
+          ? el('img', 'thumb')
+          : el(
+              'div',
+              'thumb',
+              { 冷蔵: '🥛', 野菜室: '🥦', 冷凍: '🧊', 常温: '🍞', その他: '🍽️' }[f.location] ||
+                '🍽️',
+            );
+    if (f.thumbnail || f.photos?.[0] || f.front) {
+      thumb.src = f.thumbnail || f.photos?.[0] || f.front;
+      thumb.alt = '登録写真';
+    }
+    const info = el('div');
+    const remaining = days(f.date),
+      s = status(f);
+    info.append(
+      el('h3', '', f.name),
+      el('div', 'meta', `${f.location} ・ ${f.quantity}個 ・ ${f.type} ${displayDeadline(f)}`),
+      el(
+        'span',
+        `badge ${s}`,
+        !f.date
+          ? '期限未登録'
+          : remaining < 0
+            ? `${-remaining}日 超過`
+            : remaining === 0
+              ? '本日まで'
+              : `あと ${remaining} 日`,
+      ),
+    );
+    if (f.memo) info.append(el('div', 'meta', f.memo));
+    const actions = el('div', 'actions');
+    const edit = el('button', '', '編集');
+    edit.onclick = () => openEditor(f);
+    const del = el('button', 'delete', '削除');
+    del.onclick = () => {
+      if (confirm(`「${f.name}」を削除しますか？`) && persist(foods.filter((x) => x.id !== f.id))) {
+        if (f.photoKey) photoStore('readwrite', f.photoKey).catch(() => {});
+        render();
+        toast('削除しました');
+      }
+    };
+    actions.append(edit, del);
+    card.append(thumb, info, actions);
+    $('items').append(card);
+  }
+}
+// --- 写真の保存と登録画面 ---
+let photoDB;
+function getPhotoDB() {
+  if (!photoDB)
+    photoDB = new Promise((resolve, reject) => {
+      const req = indexedDB.open('tabemono-photos-v1', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('photos');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  return photoDB;
+}
+async function photoStore(mode, id, data) {
+  const db = await getPhotoDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('photos', mode),
+      store = tx.objectStore('photos'),
+      req =
+        mode === 'readonly'
+          ? store.get(id)
+          : data === undefined
+            ? store.delete(id)
+            : store.put(data, id);
+    tx.oncomplete = () => resolve(req.result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+async function makeThumbnail(data) {
+  if (!data) return '';
+  try {
+    const img = new Image();
+    img.src = data;
+    await img.decode();
+    const c = document.createElement('canvas'),
+      scale = Math.min(1, 180 / Math.max(img.naturalWidth, img.naturalHeight));
+    c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.75);
+  } catch {
+    return '';
+  }
+}
+function preview() {
+  $('photoCount').textContent = `${photos.length} 枚の写真`;
+  $('photoGallery').replaceChildren(
+    ...photos.map((data, i) => {
+      const tile = el('div', 'photo-tile'),
+        img = el('img'),
+        remove = el('button', '', '×'),
+        num = el('small', '', `${i + 1}枚目`);
+      img.src = data;
+      img.alt = `写真 ${i + 1}`;
+      remove.type = 'button';
+      remove.setAttribute('aria-label', `${i + 1}枚目を削除`);
+      remove.onclick = () => {
+        scanToken++;
+        photos.splice(i, 1);
+        resetScan();
+        preview();
+      };
+      tile.append(img, num, remove);
+      return tile;
+    }),
+  );
+}
+function resetScan() {
+  $('scanStatus').textContent = '';
+  $('dateCamera').disabled = false;
+  $('ocrDetails').hidden = true;
+}
+async function openEditor(f) {
+  const token = ++scanToken;
+  editing = f?.id || null;
+  photos = Array.isArray(f?.photos) ? [...f.photos] : [f?.front, f?.back].filter(Boolean);
+  $('foodForm').reset();
+  $('formTitle').textContent = f ? '食品を編集' : '食品を登録';
+  $('name').value = f?.name || '';
+  setDatePrecision(
+    f?.datePrecision === 'month',
+    f?.datePrecision === 'month' ? f.date.slice(0, 7) : f?.date || '',
+  );
+  $('type').value = f?.type || '賞味期限';
+  $('location').value = f?.location || '冷蔵';
+  $('quantity').value = f?.quantity || 1;
+  $('memo').value = f?.memo || '';
+  resetScan();
+  currentCodes = Array.isArray(f?.barcodes) ? [...f.barcodes] : [];
+  $('barcodeNumber').value = currentCodes[0] || '';
+  $('productMatch').textContent = '';
+  $('ocrCandidates').replaceChildren();
+  preview();
+  $('editor').showModal();
+  if (f?.photoKey) {
+    try {
+      const saved = await photoStore('readonly', f.photoKey);
+      if (token === scanToken) {
+        photos = saved || [];
+        preview();
+      }
+    } catch {
+      if (token === scanToken) toast('保存された写真を読み込めませんでした');
+    }
+  }
+}
 // Decode once using the camera's EXIF orientation before resizing. If the browser
 // cannot do this reliably, keep the original photo and its orientation metadata.
-function originalPhoto(file){return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsDataURL(file)})}
-async function compress(file){
-  if(typeof createImageBitmap!=='function')return originalPhoto(file);
-  let bitmap;
-  try{
-    bitmap=await createImageBitmap(file,{imageOrientation:'from-image'});
-    const canvas=document.createElement('canvas');
-    const scale=Math.min(1,2600/Math.max(bitmap.width,bitmap.height));
-    canvas.width=Math.max(1,Math.round(bitmap.width*scale));
-    canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-    canvas.getContext('2d').drawImage(bitmap,0,0,canvas.width,canvas.height);
-    return canvas.toDataURL('image/jpeg',.94);
-  }catch{return originalPhoto(file)}finally{bitmap?.close()}
+function originalPhoto(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
 }
-$('photoFiles').onchange=async e=>{const files=[...e.target.files];if(!files.length)return;const token=++scanToken;resetScan();for(const file of files){try{const data=await compress(file);if(token!==scanToken)return;photos.push(data);preview()}catch{toast('一部の画像を読み込めませんでした')}}if(token===scanToken){e.target.value=''}};
+async function compress(file) {
+  if (typeof createImageBitmap !== 'function') return originalPhoto(file);
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const canvas = document.createElement('canvas');
+    const scale = Math.min(1, 2600 / Math.max(bitmap.width, bitmap.height));
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.94);
+  } catch {
+    return originalPhoto(file);
+  } finally {
+    bitmap?.close();
+  }
+}
+$('photoFiles').onchange = async (e) => {
+  const files = [...e.target.files];
+  if (!files.length) return;
+  const token = ++scanToken;
+  resetScan();
+  for (const file of files) {
+    try {
+      const data = await compress(file);
+      if (token !== scanToken) return;
+      photos.push(data);
+      preview();
+    } catch {
+      toast('一部の画像を読み込めませんでした');
+    }
+  }
+  if (token === scanToken) {
+    e.target.value = '';
+  }
+};
 // Capture the exact live video frame rather than asking the OS camera to
 // create a still photo. Canvas JPEGs have no device-orientation metadata.
-let cameraStream=null,cameraSide=null,cameraRequest=0;
-function stopCamera(){cameraRequest++;if(cameraStream)cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;cameraSide=null;$('cameraVideo').srcObject=null;$('cameraCapture').disabled=true}
-function closeCamera(){stopCamera();if($('cameraDialog').open)$('cameraDialog').close()}
-async function startCamera(side){
-  stopCamera();const request=cameraRequest;cameraSide=side;
-  const dialog=$('cameraDialog'),video=$('cameraVideo');$('cameraFrame').dataset.mode=side;$('cameraTitle').textContent=side==='barcode'?'バーコード読み取り':side==='date'?'期限日読み取り':'カメラ撮影';
-  $('cameraStatus').textContent='カメラを準備しています…';$('cameraCapture').textContent=side==='barcode'?'▥ 撮影して検索':side==='date'?'📷 撮影して読み取る':'📷 撮影して追加';dialog.showModal();
-  try{
-    if(!navigator.mediaDevices?.getUserMedia)throw new Error('このブラウザーはカメラに対応していません');
-    const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:3840},height:{ideal:2160}}});
-    if(request!==cameraRequest){stream.getTracks().forEach(t=>t.stop());return}
-    cameraStream=stream;video.srcObject=stream;await video.play();
-    if(request!==cameraRequest)return;
-    $('cameraStatus').textContent=side==='barcode'?'バーコード全体を横長の枠に合わせてください。':side==='date'?'期限日の数字が横長の枠に入るように合わせてください。':'この映像の向きのまま撮影します。';$('cameraCapture').disabled=false;
-  }catch{if(request===cameraRequest){stopCamera();$('cameraStatus').textContent='カメラを開けませんでした。SafariでHTTPSのURLを開き、カメラの許可を確認してください。写真からの選択もできます。'}}
+// --- カメラ制御・撮影範囲 ---
+let cameraStream = null,
+  cameraSide = null,
+  cameraRequest = 0;
+function stopCamera() {
+  cameraRequest++;
+  if (cameraStream) cameraStream.getTracks().forEach((t) => t.stop());
+  cameraStream = null;
+  cameraSide = null;
+  $('cameraVideo').srcObject = null;
+  $('cameraCapture').disabled = true;
 }
-function captureVideoFrame(video){
-  if(!video.videoWidth||!video.videoHeight)throw new Error('カメラの映像がありません');
-  const canvas=document.createElement('canvas');const scale=Math.min(1,2600/Math.max(video.videoWidth,video.videoHeight));
-  canvas.width=Math.max(1,Math.round(video.videoWidth*scale));canvas.height=Math.max(1,Math.round(video.videoHeight*scale));
-  canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
-  return canvas.toDataURL('image/jpeg',.94);
+function closeCamera() {
+  stopCamera();
+  if ($('cameraDialog').open) $('cameraDialog').close();
 }
-function cropFrameBounds(width,height,ratio){if(!width||!height||!ratio)throw Error('Invalid camera frame');const w=Math.min(width,height*ratio),h=Math.min(height,width/ratio);return [(width-w)/2,(height-h)/2,w,h]}
-function captureGuidedFrame(video,frame){const ratio=frame.clientWidth/frame.clientHeight;const [x,y,w,h]=cropFrameBounds(video.videoWidth,video.videoHeight,ratio);const scale=Math.min(1,2600/Math.max(w,h)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));canvas.getContext('2d').drawImage(video,x,y,w,h,0,0,canvas.width,canvas.height);return canvas.toDataURL('image/jpeg',.96)}
-async function readDatePhoto(data){const token=++scanToken;let worker;$('dateCamera').disabled=true;$('scanStatus').textContent='期限日の文字を読み取り中…';try{const T=await loadOCR();worker=await T.createWorker('jpn+eng',1);const results=[];for(const [mode,image] of [['7',data],['6',await enhancePhoto(data).catch(()=>data)]]){if(token!==scanToken)return;await worker.setParameters({tessedit_pageseg_mode:mode,preserve_interword_spaces:'1'});results.push((await worker.recognize(image)).data.text)}if(token!==scanToken)return;const dates=rankCandidates(results,dateCandidates);$('ocrText').textContent=results.join('\n\n');$('ocrDetails').hidden=false;if(dates.length&&(dates.length===1||dates[0].score>dates[1].score||dates[0].votes>dates[1].votes)){applyDateCandidate(dates[0]);if(dates[0].score>=100)$('type').value=dates[0].type;$('scanStatus').textContent='期限日を読み取りました。現物と照合してください。'}else $('scanStatus').textContent='期限日を確定できませんでした。もう一度撮影するか、手入力してください。'}catch{if(token===scanToken)$('scanStatus').textContent='期限日の読み取りに失敗しました。再撮影または手入力してください。'}finally{if(worker)await worker.terminate().catch(()=>{});if(token===scanToken){$('dateCamera').disabled=false}}}
-$('addCamera').onclick=()=>startCamera('photos');$('barcodeCamera').onclick=()=>startCamera('barcode');$('dateCamera').onclick=()=>startCamera('date');
-$('cameraCapture').onclick=async()=>{if(!cameraSide)return;try{const mode=cameraSide,data=mode==='photos'?captureVideoFrame($('cameraVideo')):captureGuidedFrame($('cameraVideo'),$('cameraFrame'));if(mode==='date'){closeCamera();readDatePhoto(data);return}if(mode==='barcode'){const request=cameraRequest;$('cameraCapture').disabled=true;$('cameraStatus').textContent='バーコードを読み取り中…';const codes=await detectPhotoBarcode(data);if(request!==cameraRequest)return;if(!codes.length){$('cameraStatus').textContent='読み取れませんでした。バーコード全体を画面に入れ、ピントを合わせてもう一度撮影してください。';$('cameraCapture').disabled=false;return}closeCamera();chooseBarcodes(codes);return}photos.push(data);scanToken++;resetScan();preview();$('cameraStatus').textContent=`${photos.length} 枚追加済み。続けて撮影できます。終わったら右上の×を押してください。`}catch{$('cameraStatus').textContent='映像を撮影できませんでした。少し待ってから再試行してください。';$('cameraCapture').disabled=false}};
+async function startCamera(side) {
+  stopCamera();
+  const request = cameraRequest;
+  cameraSide = side;
+  const dialog = $('cameraDialog'),
+    video = $('cameraVideo');
+  $('cameraFrame').dataset.mode = side;
+  $('cameraTitle').textContent =
+    side === 'barcode' ? 'バーコード読み取り' : side === 'date' ? '期限日読み取り' : 'カメラ撮影';
+  $('cameraStatus').textContent = 'カメラを準備しています…';
+  $('cameraCapture').textContent =
+    side === 'barcode'
+      ? '▥ 撮影して検索'
+      : side === 'date'
+        ? '📷 撮影して読み取る'
+        : '📷 撮影して追加';
+  dialog.showModal();
+  try {
+    if (!navigator.mediaDevices?.getUserMedia)
+      throw new Error('このブラウザーはカメラに対応していません');
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: 'environment' },
+        width: { ideal: 3840 },
+        height: { ideal: 2160 },
+      },
+    });
+    if (request !== cameraRequest) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    cameraStream = stream;
+    video.srcObject = stream;
+    await video.play();
+    if (request !== cameraRequest) return;
+    $('cameraStatus').textContent =
+      side === 'barcode'
+        ? 'バーコード全体を横長の枠に合わせてください。'
+        : side === 'date'
+          ? '期限日の数字が横長の枠に入るように合わせてください。'
+          : 'この映像の向きのまま撮影します。';
+    $('cameraCapture').disabled = false;
+  } catch {
+    if (request === cameraRequest) {
+      stopCamera();
+      $('cameraStatus').textContent =
+        'カメラを開けませんでした。SafariでHTTPSのURLを開き、カメラの許可を確認してください。写真からの選択もできます。';
+    }
+  }
+}
+function captureVideoFrame(video) {
+  if (!video.videoWidth || !video.videoHeight) throw new Error('カメラの映像がありません');
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 2600 / Math.max(video.videoWidth, video.videoHeight));
+  canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+  canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+  canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.94);
+}
+function cropFrameBounds(width, height, ratio) {
+  if (!width || !height || !ratio) throw Error('Invalid camera frame');
+  const w = Math.min(width, height * ratio),
+    h = Math.min(height, width / ratio);
+  return [(width - w) / 2, (height - h) / 2, w, h];
+}
+function captureGuidedFrame(video, frame) {
+  const ratio = frame.clientWidth / frame.clientHeight;
+  const [x, y, w, h] = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
+  const scale = Math.min(1, 2600 / Math.max(w, h)),
+    canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  canvas.getContext('2d').drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.96);
+}
+async function readDatePhoto(data) {
+  const token = ++scanToken;
+  let worker;
+  $('dateCamera').disabled = true;
+  $('scanStatus').textContent = '期限日の文字を読み取り中…';
+  try {
+    const T = await loadOCR();
+    worker = await T.createWorker('jpn+eng', 1);
+    const results = [];
+    for (const [mode, image] of [
+      ['7', data],
+      ['6', await enhancePhoto(data).catch(() => data)],
+    ]) {
+      if (token !== scanToken) return;
+      await worker.setParameters({ tessedit_pageseg_mode: mode, preserve_interword_spaces: '1' });
+      results.push((await worker.recognize(image)).data.text);
+    }
+    if (token !== scanToken) return;
+    const dates = rankCandidates(results, dateCandidates);
+    $('ocrText').textContent = results.join('\n\n');
+    $('ocrDetails').hidden = false;
+    if (
+      dates.length &&
+      (dates.length === 1 || dates[0].score > dates[1].score || dates[0].votes > dates[1].votes)
+    ) {
+      applyDateCandidate(dates[0]);
+      if (dates[0].score >= 100) $('type').value = dates[0].type;
+      $('scanStatus').textContent = '期限日を読み取りました。現物と照合してください。';
+    } else
+      $('scanStatus').textContent =
+        '期限日を確定できませんでした。もう一度撮影するか、手入力してください。';
+  } catch {
+    if (token === scanToken)
+      $('scanStatus').textContent =
+        '期限日の読み取りに失敗しました。再撮影または手入力してください。';
+  } finally {
+    if (worker) await worker.terminate().catch(() => {});
+    if (token === scanToken) {
+      $('dateCamera').disabled = false;
+    }
+  }
+}
+$('addCamera').onclick = () => startCamera('photos');
+$('barcodeCamera').onclick = () => startCamera('barcode');
+$('dateCamera').onclick = () => startCamera('date');
+$('cameraCapture').onclick = async () => {
+  if (!cameraSide) return;
+  try {
+    const mode = cameraSide,
+      data =
+        mode === 'photos'
+          ? captureVideoFrame($('cameraVideo'))
+          : captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
+    if (mode === 'date') {
+      closeCamera();
+      readDatePhoto(data);
+      return;
+    }
+    if (mode === 'barcode') {
+      const request = cameraRequest;
+      $('cameraCapture').disabled = true;
+      $('cameraStatus').textContent = 'バーコードを読み取り中…';
+      const codes = await detectPhotoBarcode(data);
+      if (request !== cameraRequest) return;
+      if (!codes.length) {
+        $('cameraStatus').textContent =
+          '読み取れませんでした。バーコード全体を画面に入れ、ピントを合わせてもう一度撮影してください。';
+        $('cameraCapture').disabled = false;
+        return;
+      }
+      closeCamera();
+      chooseBarcodes(codes);
+      return;
+    }
+    photos.push(data);
+    scanToken++;
+    resetScan();
+    preview();
+    $('cameraStatus').textContent =
+      `${photos.length} 枚追加済み。続けて撮影できます。終わったら右上の×を押してください。`;
+  } catch {
+    $('cameraStatus').textContent =
+      '映像を撮影できませんでした。少し待ってから再試行してください。';
+    $('cameraCapture').disabled = false;
+  }
+};
 
-$('cameraClose').onclick=closeCamera;$('cameraDialog').addEventListener('cancel',e=>{e.preventDefault();closeCamera()});$('cameraDialog').addEventListener('close',()=>{if(!$('cameraDialog').open)stopCamera()});window.addEventListener('pagehide',closeCamera);
-function dateCandidates(text){
-  const t=text.normalize('NFKC').replace(/賞\s*味\s*期\s*限/g,'賞味期限').replace(/消\s*費\s*期\s*限/g,'消費期限');const found=[],occupied=[];
-  const labelFor=(index,length)=>{const before=t.slice(Math.max(0,index-45),index),after=t.slice(index+length,index+length+12);const labels=[...before.matchAll(/賞味期限|消費期限|製造日|加工日|包装日/g)];return labels.at(-1)?.[0]||after.match(/^\s*(賞味期限|消費期限)/)?.[1]||''};
-  const re=/(?<!\d)(20\d{2}|\d{2})\s*[年.\/\-]\s*(\d{1,2})\s*[月.\/\-]\s*(\d{1,2})(?:日)?(?!\d)|(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/g;
-  for(const m of t.matchAll(re)){occupied.push([m.index,m.index+m[0].length]);const y=m[1]||m[4],year=Number(y)+(y.length===2?2000:0),month=Number(m[2]||m[5]),day=Number(m[3]||m[6]),d=new Date(year,month-1,day);if(d.getFullYear()!==year||d.getMonth()!==month-1||d.getDate()!==day)continue;const label=labelFor(m.index,m[0].length);if(/製造日|加工日|包装日/.test(label))continue;found.push({value:localDate(d),precision:'day',type:label==='消費期限'?'消費期限':'賞味期限',score:label?105:30})}
-  const monthRe=/(?<![\d.\/\-])(20\d{2}|\d{2})\s*(?:年\s*(\d{1,2})\s*月|[.\/\-]\s*(\d{1,2})(?:月)?)(?!\s*[.\/\-]\s*\d)(?!\d)|(?<!\d)(20\d{2})(0[1-9]|1[0-2])(?!\d)/g;
-  for(const m of t.matchAll(monthRe)){if(occupied.some(([a,b])=>m.index<b&&m.index+m[0].length>a))continue;const y=m[1]||m[4],year=Number(y)+(y.length===2?2000:0),month=Number(m[2]||m[3]||m[5]);if(month<1||month>12)continue;const label=labelFor(m.index,m[0].length);if(/製造日|加工日|包装日/.test(label))continue;found.push({value:`${year}-${String(month).padStart(2,'0')}`,precision:'month',type:label==='消費期限'?'消費期限':'賞味期限',score:label?100:25})}return found;
+$('cameraClose').onclick = closeCamera;
+$('cameraDialog').addEventListener('cancel', (e) => {
+  e.preventDefault();
+  closeCamera();
+});
+$('cameraDialog').addEventListener('close', () => {
+  if (!$('cameraDialog').open) stopCamera();
+});
+window.addEventListener('pagehide', closeCamera);
+// --- 期限印字のOCR解析 ---
+function dateCandidates(text) {
+  const t = text
+    .normalize('NFKC')
+    .replace(/賞\s*味\s*期\s*限/g, '賞味期限')
+    .replace(/消\s*費\s*期\s*限/g, '消費期限');
+  const found = [],
+    occupied = [];
+  const labelFor = (index, length) => {
+    const before = t.slice(Math.max(0, index - 45), index),
+      after = t.slice(index + length, index + length + 12);
+    const labels = [...before.matchAll(/賞味期限|消費期限|製造日|加工日|包装日/g)];
+    return labels.at(-1)?.[0] || after.match(/^\s*(賞味期限|消費期限)/)?.[1] || '';
+  };
+  const re =
+    /(?<!\d)(20\d{2}|\d{2})\s*[年.\/\-]\s*(\d{1,2})\s*[月.\/\-]\s*(\d{1,2})(?:日)?(?!\d)|(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/g;
+  for (const m of t.matchAll(re)) {
+    occupied.push([m.index, m.index + m[0].length]);
+    const y = m[1] || m[4],
+      year = Number(y) + (y.length === 2 ? 2000 : 0),
+      month = Number(m[2] || m[5]),
+      day = Number(m[3] || m[6]),
+      d = new Date(year, month - 1, day);
+    if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) continue;
+    const label = labelFor(m.index, m[0].length);
+    if (/製造日|加工日|包装日/.test(label)) continue;
+    found.push({
+      value: localDate(d),
+      precision: 'day',
+      type: label === '消費期限' ? '消費期限' : '賞味期限',
+      score: label ? 105 : 30,
+    });
+  }
+  const monthRe =
+    /(?<![\d.\/\-])(20\d{2}|\d{2})\s*(?:年\s*(\d{1,2})\s*月|[.\/\-]\s*(\d{1,2})(?:月)?)(?!\s*[.\/\-]\s*\d)(?!\d)|(?<!\d)(20\d{2})(0[1-9]|1[0-2])(?!\d)/g;
+  for (const m of t.matchAll(monthRe)) {
+    if (occupied.some(([a, b]) => m.index < b && m.index + m[0].length > a)) continue;
+    const y = m[1] || m[4],
+      year = Number(y) + (y.length === 2 ? 2000 : 0),
+      month = Number(m[2] || m[3] || m[5]);
+    if (month < 1 || month > 12) continue;
+    const label = labelFor(m.index, m[0].length);
+    if (/製造日|加工日|包装日/.test(label)) continue;
+    found.push({
+      value: `${year}-${String(month).padStart(2, '0')}`,
+      precision: 'month',
+      type: label === '消費期限' ? '消費期限' : '賞味期限',
+      score: label ? 100 : 25,
+    });
+  }
+  return found;
 }
-function cleanProductName(raw){
-  const value=raw.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'').replace(/(?<=[ぁ-んァ-ヶ一-龯々ー])\s+(?=[ぁ-んァ-ヶ一-龯々ー])/g,'').replace(/\s+/g,' ').trim();
-  if(value.length<2||value.length>45||!/[ぁ-んァ-ヶ一-龯a-zA-Z]/.test(value)||/賞味|消費期限|原材料|内容量|保存方法|栄養成分|製造|販売|名称|電話|JAN|https|アレルギー|エネルギー|たんぱく|脂質|炭水化物|食塩|開封|注意|[0-9]{4,}/i.test(value)||/[�□■◆◇※]/.test(value)||/[!?|\\]{2,}/.test(value))return '';
-  if(/[ぁ-んァ-ヶ一-龯々ー]{8,}/.test(value)&&!/[ぁ-んァ-ヶ]/.test(value))return '';
-  return value;
+function rankCandidates(results, extract) {
+  const grouped = new Map();
+  for (const text of results) {
+    const seen = new Set();
+    for (const candidate of extract(text)) {
+      const key = candidate.value + '|' + (candidate.type || '');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const old = grouped.get(key);
+      grouped.set(key, {
+        ...candidate,
+        score: Math.max(old?.score || 0, candidate.score),
+        votes: (old?.votes || 0) + 1,
+      });
+    }
+  }
+  return [...grouped.values()].sort(
+    (a, b) =>
+      b.score + Math.min(30, (b.votes - 1) * 10) - (a.score + Math.min(30, (a.votes - 1) * 10)),
+  );
 }
-function nameCandidates(text){return text.normalize('NFKC').split(/\r?\n/).map(line=>line.trim()).filter(Boolean).flatMap((line,i)=>{const explicit=line.match(/^(商品名|品名)\s*[:：]\s*(.+)$/),value=cleanProductName(explicit?.[2]||line);return value?[{value,score:explicit?100:Math.max(10,35-i)}]:[]})}
-function nameLineCandidates(data){
-  const lines=(data.blocks||[]).flatMap(b=>(b.paragraphs||[]).flatMap(p=>p.lines||[]));
-  const heights=lines.map(l=>Math.max(1,(l.bbox?.y1||0)-(l.bbox?.y0||0))).sort((a,b)=>a-b),median=heights[Math.floor(heights.length/2)]||1;
-  const candidates=[];
-  for(const l of lines){const raw=l.text||'',explicit=raw.normalize('NFKC').match(/^\s*(商品名|品名)\s*[:：]\s*(.+)$/),value=cleanProductName(explicit?.[2]||raw),confidence=Number(l.confidence||0);if(!value||confidence<55)continue;const height=Math.max(1,(l.bbox?.y1||0)-(l.bbox?.y0||0)),large=Math.min(25,Math.max(0,(height/median-1)*15));candidates.push({value,score:Math.round(15+confidence*.45+large+(explicit?55:0)),confidence})}
+async function enhancePhoto(data) {
+  const img = new Image();
+  img.src = data;
+  await img.decode();
+  const canvas = document.createElement('canvas'),
+    scale = Math.min(1.7, 2800 / Math.max(img.naturalWidth, img.naturalHeight));
+  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const c = canvas.getContext('2d');
+  c.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const pixels = c.getImageData(0, 0, canvas.width, canvas.height),
+    p = pixels.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const gray = p[i] * 0.299 + p[i + 1] * 0.587 + p[i + 2] * 0.114;
+    const v = Math.max(0, Math.min(255, (gray - 128) * 1.65 + 128));
+    p[i] = p[i + 1] = p[i + 2] = v;
+  }
+  c.putImageData(pixels, 0, 0);
+  return canvas.toDataURL('image/png');
+}
+// Barcode product database aliases: map formal product names to broad food names.
+const FOOD_TYPES = [
+  ['納豆', '納豆|なっとう|ナットウ|natto'],
+  ['豆腐', '豆腐|とうふ|トウフ|tofu'],
+  ['牛乳', '牛乳|生乳|ミルク|milk'],
+  ['ヨーグルト', 'ヨーグルト|yogurt'],
+  ['チーズ', 'チーズ|cheese'],
+  ['バター', 'バター|butter'],
+  ['卵', '鶏卵|たまご|卵|egg'],
+  ['ハム', 'ハム|ham'],
+  ['ソーセージ', 'ソーセージ|ウインナー|ウィンナー|sausage'],
+  ['ベーコン', 'ベーコン|bacon'],
+  ['豚肉', '豚肉|豚こま|ポーク'],
+  ['牛肉', '牛肉|牛こま|ビーフ'],
+  ['鶏肉', '鶏肉| chicken|とり肉'],
+  ['魚', '鮮魚|刺身|さしみ|切身|魚'],
+  ['ツナ缶', 'ツナ缶|ツナ|まぐろ油漬け'],
+  ['缶詰', '缶詰'],
+  ['食パン', '食パン'],
+  ['パン', 'パン|bread'],
+  ['米', '精米|米飯|ごはん'],
+  ['麺類', 'うどん|そば|ラーメン|パスタ|そうめん|焼きそば|麺'],
+  ['冷凍食品', '冷凍食品'],
+  ['餃子', '餃子|ぎょうざ|ギョーザ'],
+  ['惣菜', '惣菜|そうざい|おかず'],
+  ['弁当', '弁当|べんとう'],
+  ['サラダ', 'サラダ'],
+  ['レタス', 'レタス'],
+  ['キャベツ', 'キャベツ'],
+  ['白菜', '白菜'],
+  ['ほうれん草', 'ほうれん草|ほうれんそう'],
+  ['ブロッコリー', 'ブロッコリー'],
+  ['にんじん', 'にんじん|ニンジン|人参'],
+  ['大根', '大根|だいこん'],
+  ['玉ねぎ', '玉ねぎ|たまねぎ|玉葱'],
+  ['じゃがいも', 'じゃがいも|ジャガイモ|馬鈴薯'],
+  ['きゅうり', 'きゅうり|キュウリ'],
+  ['トマト', 'トマト'],
+  ['なす', 'なす|ナス|茄子'],
+  ['ピーマン', 'ピーマン'],
+  ['きのこ', 'きのこ|しめじ|えのき|しいたけ|舞茸'],
+  ['もやし', 'もやし'],
+  ['りんご', 'りんご|リンゴ|林檎'],
+  ['バナナ', 'バナナ'],
+  ['みかん', 'みかん|ミカン'],
+  ['いちご', 'いちご|イチゴ|苺'],
+  ['果物', '果物|フルーツ'],
+  ['野菜', '野菜'],
+  ['漬物', '漬物|キムチ|たくあん'],
+  ['味噌', '味噌|みそ|ミソ'],
+  ['醤油', '醤油|しょうゆ'],
+  ['ドレッシング', 'ドレッシング'],
+  ['調味料', '調味料|たれ|ソース'],
+  ['豆乳', '豆乳'],
+  ['ジュース', 'ジュース|果汁'],
+  ['お茶', '緑茶|麦茶|紅茶|お茶'],
+  ['コーヒー', 'コーヒー'],
+  ['飲料', '飲料'],
+  ['ゼリー', 'ゼリー'],
+  ['プリン', 'プリン'],
+  ['アイス', 'アイス'],
+  ['お菓子', '菓子|スナック|チョコレート|クッキー'],
+  [
+    'かつお節',
+    'かつおs*節|鰹s*節|カツオs*節|かつおぶし|カツオブシ|花かつお|花鰹|かつお削り(?:ぶし|節)?|鰹削り(?:ぶし|節)?|katsuobushi|bonito flakes',
+  ],
+  ['だし', 'だしの素|だしパック|和風だし|出汁|顆粒だし|粉末だし|dashi'],
+  ['煮干し', '煮干し|にぼし|いりこ|dried sardines'],
+  ['昆布', '昆布|こんぶ|昆布だし|kombu'],
+  ['わかめ', 'わかめ|ワカメ|若布|wakame'],
+  ['海苔', '海苔|焼きのり|焼のり|味付けのり|nori'],
+  ['乾物', '乾物|干しえび|切り干し大根|乾燥食品'],
+  ['その他の食品', ''],
+  ['アスパラガス', 'アスパラガス|fresh green asparagus'],
+  ['オクラ', 'オクラ|fresh okra'],
+  ['かぼちゃ', 'かぼちゃ|カボチャ|南瓜|kabocha squash or pumpkin'],
+  ['さつまいも', 'さつまいも|サツマイモ|薩摩芋|Japanese sweet potatoes'],
+  ['里芋', '里芋|さといも|taro root'],
+  ['長芋', '長芋|ながいも|山芋|Japanese nagaimo yam'],
+  ['ごぼう', 'ごぼう|ゴボウ|牛蒡|burdock root'],
+  ['れんこん', 'れんこん|レンコン|蓮根|lotus root'],
+  ['小松菜', '小松菜|komatsuna leafy greens'],
+  ['チンゲン菜', 'チンゲン菜|青梗菜|bok choy'],
+  ['水菜', '水菜|mizuna greens'],
+  ['春菊', '春菊|chrysanthemum greens'],
+  ['ニラ', 'ニラ|韮|garlic chives'],
+  ['長ねぎ', '長ねぎ|長ネギ|長葱|白ねぎ|Japanese long green onions'],
+  ['青ねぎ', '青ねぎ|青ネギ|小ねぎ|万能ねぎ|green scallions'],
+  ['にんにく', 'にんにく|ニンニク|大蒜|garlic bulbs'],
+  ['しょうが', 'しょうが|ショウガ|生姜|ginger root'],
+  ['セロリ', 'セロリ|celery stalks'],
+  ['大葉', '大葉|青じそ|青シソ|green shiso leaves'],
+  ['パプリカ', 'パプリカ|red yellow bell peppers'],
+  ['枝豆', '枝豆|えだまめ|green edamame soybeans'],
+  ['そら豆', 'そら豆|空豆|ソラマメ|broad beans'],
+  ['グリーンピース', 'グリーンピース|green peas'],
+  ['いんげん', 'いんげん|インゲン|green beans'],
+  ['とうもろこし', 'とうもろこし|トウモロコシ|スイートコーン|corn on the cob'],
+  ['カリフラワー', 'カリフラワー|cauliflower'],
+  ['ズッキーニ', 'ズッキーニ|zucchini'],
+  ['大豆', '大豆|水煮大豆|dried soybeans'],
+  ['ひよこ豆', 'ひよこ豆|ガルバンゾ|chickpeas'],
+  ['レンズ豆', 'レンズ豆|lentils'],
+  ['ビーンズ', 'ミックスビーンズ|金時豆|うずら豆|mixed beans'],
+  ['春雨', '春雨|はるさめ|clear glass noodles'],
+  ['ぶどう', 'ぶどう|ブドウ|葡萄|シャインマスカット|fresh grapes'],
+  ['なし', '梨|和梨|洋梨|ラフランス|Japanese pear'],
+  ['桃', '白桃|黄桃|桃|ピーチ|fresh peaches'],
+  ['柿', '柿|かき|persimmon fruit'],
+  ['キウイ', 'キウイ|キウイフルーツ|kiwi fruit'],
+  ['パイナップル', 'パイナップル|pineapple fruit'],
+  ['マンゴー', 'マンゴー|mango fruit'],
+  ['メロン', 'メロン|melon fruit'],
+  ['すいか', 'すいか|スイカ|西瓜|watermelon'],
+  ['オレンジ', 'オレンジ|ネーブル|orange fruit'],
+  ['グレープフルーツ', 'グレープフルーツ|grapefruit'],
+  ['レモン', 'レモン|lemons'],
+  ['ブルーベリー', 'ブルーベリー|blueberries'],
+  ['さくらんぼ', 'さくらんぼ|サクランボ|cherries'],
+  ['アボカド', 'アボカド|avocado fruit'],
+  ['プルーン', 'プルーン|dried plums or prunes'],
+  ['ドライフルーツ', 'ドライフルーツ|レーズン|干しぶどう|dried fruit'],
+  ['ひき肉', 'ひき肉|挽肉|ミンチ|合挽|ground minced meat on a tray'],
+  ['鶏むね肉', '鶏むね|鶏胸肉|むね肉|raw chicken breast'],
+  ['鶏もも肉', '鶏もも|鶏腿肉|もも肉|raw chicken thighs'],
+  ['ささみ', 'ささみ|ササミ|raw chicken tenderloins'],
+  ['手羽先', '手羽先|手羽元|raw chicken wings'],
+  ['牛ステーキ', '牛ステーキ|ステーキ肉|beef steak'],
+  ['豚バラ肉', '豚バラ|豚ばら|pork belly slices'],
+  ['豚ロース', '豚ロース|トンカツ用|pork loin meat'],
+  ['鶏レバー', '鶏レバー|鶏肝|chicken liver'],
+  ['焼豚', '焼豚|焼き豚|チャーシュー|char siu roast pork'],
+  ['サラダチキン', 'サラダチキン|packaged cooked salad chicken'],
+  ['ローストビーフ', 'ローストビーフ|packaged roast beef'],
+  ['肉団子', '肉団子|ミートボール|meatballs'],
+  ['うずら卵', 'うずら卵|うずらの卵|quail eggs'],
+  ['温泉卵', '温泉卵|温泉たまご|soft boiled Japanese onsen egg'],
+  ['卵焼き', '卵焼き|玉子焼き|だし巻き卵|Japanese rolled omelet tamagoyaki'],
+  ['鮭', '鮭|サケ|サーモン|塩鮭|salmon fillet'],
+  ['さば', '鯖|さば|サバ|mackerel fish'],
+  ['いわし', '鰯|いわし|イワシ|sardines'],
+  ['あじ', '鯵|アジ|真あじ|horse mackerel fish'],
+  ['さんま', 'さんま|サンマ|秋刀魚|Pacific saury fish'],
+  ['まぐろ', 'まぐろ|マグロ|鮪|tuna fish sashimi'],
+  ['かつお', '刺身用かつお|鰹たたき|カツオたたき|bonito fish steak'],
+  ['ぶり', 'ぶり|ブリ|鰤|yellowtail fish'],
+  ['たら', '真鱈|たら切身|タラ|鱈|cod fish fillets'],
+  ['ししゃも', 'ししゃも|シシャモ|smelt fish'],
+  ['うなぎ', 'うなぎ|ウナギ|鰻|grilled eel'],
+  ['えび', 'えび|エビ|海老|shrimp prawns'],
+  ['かに', 'かに|カニ|蟹|crab meat'],
+  ['いか', 'いか|イカ|烏賊|squid'],
+  ['たこ', 'たこ|タコ|蛸|octopus tentacles'],
+  ['ほたて', 'ほたて|ホタテ|帆立|scallops'],
+  ['あさり', 'あさり|アサリ|浅利|clams'],
+  ['しじみ', 'しじみ|シジミ|small shijimi clams'],
+  ['牡蠣', '牡蠣|カキ|かき|oysters'],
+  ['明太子', '明太子|めんたいこ|spicy cod roe mentaiko'],
+  ['たらこ', 'たらこ|タラコ|cod roe'],
+  ['しらす', 'しらす|シラス|ちりめんじゃこ|whitebait fish'],
+  ['いくら', 'いくら|イクラ|salmon roe'],
+  ['干物', '干物|ひもの|一夜干し|Japanese dried fish'],
+  ['ちくわ', 'ちくわ|チクワ|竹輪|Japanese fish cake chikuwa'],
+  ['かまぼこ', 'かまぼこ|カマボコ|蒲鉾|Japanese fish cake kamaboko'],
+  ['はんぺん', 'はんぺん|ハンペン|white fluffy fish cake hanpen'],
+  ['さつま揚げ', 'さつま揚げ|薩摩揚げ|fried fish cake satsuma age'],
+  ['カニカマ', 'カニカマ|かにかま|カニ風味かまぼこ|imitation crab sticks'],
+  ['魚肉ソーセージ', '魚肉ソーセージ|Japanese fish sausage'],
+  ['さば缶', 'さば缶|サバ缶|鯖缶|さば水煮|さば味噌煮|canned mackerel'],
+  ['クリーム', '生クリーム|ホイップクリーム|純生クリーム|fresh whipping cream carton'],
+  ['マーガリン', 'マーガリン|margarine'],
+  ['練乳', '練乳|コンデンスミルク|condensed milk tube'],
+  ['粉ミルク', '粉ミルク|脱脂粉乳|milk powder'],
+  ['飲むヨーグルト', '飲むヨーグルト|のむヨーグルト|drinkable yogurt'],
+  ['乳酸菌飲料', '乳酸菌飲料|ヤクルト|probiotic milk drink bottles'],
+  ['油揚げ', '油揚げ|あぶらあげ|薄揚げ|Japanese fried tofu aburaage'],
+  ['厚揚げ', '厚揚げ|あつあげ|thick fried tofu atsuage'],
+  ['がんもどき', 'がんもどき|がんも|fried tofu fritters ganmodoki'],
+  ['高野豆腐', '高野豆腐|凍り豆腐|freeze dried koya tofu'],
+  ['おから', 'おから|卯の花|soy pulp okara'],
+  ['豆乳ヨーグルト', '豆乳ヨーグルト|soy yogurt'],
+  ['こんにゃく', 'こんにゃく|コンニャク|蒟蒻|Japanese konjac jelly food block'],
+  ['しらたき', 'しらたき|白滝|konjac shirataki noodles'],
+  ['湯葉', '湯葉|ゆば|soybean curd skin yuba'],
+  ['玄米', '玄米|brown rice grains'],
+  ['もち米', 'もち米|餅米|glutinous rice grains'],
+  ['雑穀米', '雑穀米|十六穀|五穀米|mixed multigrain rice'],
+  ['もち', '切り餅|切りもち|丸餅|おもち|Japanese rice cakes mochi'],
+  ['シリアル', 'シリアル|コーンフレーク|グラノーラ|breakfast cereal'],
+  ['オートミール', 'オートミール|オーツ麦|oat flakes'],
+  ['うどん', 'うどん|饂飩|Japanese thick udon noodles'],
+  ['そば', 'そば|蕎麦|Japanese buckwheat soba noodles'],
+  ['そうめん', 'そうめん|素麺|ひやむぎ|thin Japanese somen noodles'],
+  ['ラーメン', 'ラーメン|中華麺|中華めん|packaged ramen noodles'],
+  ['焼きそば', '焼きそば|焼そば|焼きソバ|packaged yakisoba noodles'],
+  ['パスタ', 'パスタ|スパゲッティ|スパゲティ|マカロニ|dry Italian pasta spaghetti'],
+  ['カップ麺', 'カップ麺|カップヌードル|即席カップめん|instant cup noodles'],
+  ['インスタント麺', '即席めん|即席麺|インスタントラーメン|instant noodle packets'],
+  ['小麦粉', '小麦粉|薄力粉|強力粉|中力粉|flour bag'],
+  ['片栗粉', '片栗粉|かたくり粉|potato starch bag'],
+  ['パン粉', 'パン粉|panko breadcrumbs'],
+  ['米粉', '米粉|rice flour bag'],
+  ['ホットケーキミックス', 'ホットケーキミックス|パンケーキミックス|pancake mix bag'],
+  ['餃子の皮', '餃子の皮|ギョーザの皮|round dumpling wrappers'],
+  ['春巻きの皮', '春巻きの皮|春巻の皮|spring roll wrappers'],
+  ['ロールパン', 'ロールパン|バターロール|bread rolls'],
+  ['クロワッサン', 'クロワッサン|croissant pastries'],
+  ['ベーグル', 'ベーグル|bagel bread'],
+  ['菓子パン', '菓子パン|あんぱん|クリームパン|メロンパン|sweet Japanese bread buns'],
+  ['サンドイッチ', 'サンドイッチ|サンドウィッチ|sandwiches'],
+  ['おにぎり', 'おにぎり|おむすび|Japanese rice ball onigiri'],
+  ['塩', '食塩|岩塩|粗塩|天然塩|table salt'],
+  ['砂糖', '砂糖|上白糖|グラニュー糖|きび砂糖|sugar bag'],
+  ['酢', '米酢|穀物酢|黒酢|調味酢|rice vinegar bottle'],
+  ['みりん', 'みりん|味醂|Japanese mirin cooking seasoning'],
+  ['料理酒', '料理酒|清酒|Japanese cooking sake bottle'],
+  ['食用油', '食用油|サラダ油|なたね油|キャノーラ油|cooking oil bottle'],
+  ['オリーブオイル', 'オリーブオイル|オリーブ油|olive oil bottle'],
+  ['ごま油', 'ごま油|胡麻油|sesame oil bottle'],
+  ['マヨネーズ', 'マヨネーズ|mayonnaise squeeze bottle'],
+  ['ケチャップ', 'ケチャップ|tomato ketchup bottle'],
+  ['ソース', 'ウスターソース|とんかつソース|中濃ソース|お好みソース|Japanese brown sauce bottle'],
+  ['ポン酢', 'ポン酢|ぽん酢|ponzu citrus soy sauce bottle'],
+  ['めんつゆ', 'めんつゆ|麺つゆ|Japanese noodle soup base bottle'],
+  ['白だし', '白だし|Japanese white dashi stock bottle'],
+  ['焼肉のたれ', '焼肉のたれ|焼肉のタレ|Japanese barbecue sauce bottle'],
+  ['わさび', 'わさび|山葵|ワサビ|wasabi tube'],
+  ['からし', 'からし|辛子|マスタード|Japanese mustard tube'],
+  ['こしょう', 'こしょう|胡椒|コショウ|ブラックペッパー|black pepper spice jar'],
+  ['唐辛子', '唐辛子|とうがらし|七味|一味|chili pepper spice'],
+  ['カレー粉', 'カレー粉|カレーパウダー|curry powder spice'],
+  ['カレールー', 'カレールウ|カレールー|カレー固形|Japanese curry roux blocks'],
+  ['シチュールー', 'シチュールウ|シチュールー|Japanese stew roux box'],
+  ['コンソメ', 'コンソメ|ブイヨン|bouillon stock cubes'],
+  ['鶏ガラスープ', '鶏ガラスープ|鶏がらスープ|chicken stock powder'],
+  ['ごま', 'いりごま|すりごま|白ごま|黒ごま|胡麻|sesame seeds'],
+  ['青のり', '青のり|青海苔|green seaweed powder aonori'],
+  ['ひじき', 'ひじき|ヒジキ|鹿尾菜|dried hijiki seaweed'],
+  ['切り干し大根', '切り干し大根|切干大根|dried shredded daikon radish'],
+  ['干ししいたけ', '干ししいたけ|干し椎茸|乾燥しいたけ|dried shiitake mushrooms'],
+  ['きくらげ', 'きくらげ|キクラゲ|木耳|dried wood ear mushrooms'],
+  ['麩', '焼麩|焼き麩|お麩|Japanese dried wheat gluten fu'],
+  ['ふりかけ', 'ふりかけ|Japanese rice seasoning furikake'],
+  ['お茶漬けの素', 'お茶漬け|茶づけ|お茶づけ|ochazuke rice seasoning sachets'],
+  ['ジャム', 'ジャム|マーマレード|fruit jam jar'],
+  ['はちみつ', 'はちみつ|蜂蜜|ハチミツ|honey bottle or jar'],
+  ['ピーナッツバター', 'ピーナッツバター|peanut butter jar'],
+  ['ナッツ', 'ナッツ|アーモンド|カシューナッツ|くるみ|ピスタチオ|mixed nuts'],
+  ['トマト缶', 'トマト缶|ホールトマト|カットトマト|canned tomatoes'],
+  ['コーン缶', 'コーン缶|スイートコーン缶|canned sweet corn'],
+  ['から揚げ', 'から揚げ|唐揚げ|からあげ|カラアゲ|Japanese fried chicken karaage'],
+  ['とんかつ', 'とんかつ|トンカツ|豚カツ|breaded pork cutlet tonkatsu'],
+  ['コロッケ', 'コロッケ|breaded Japanese croquettes'],
+  ['メンチカツ', 'メンチカツ|ミンチカツ|breaded minced meat cutlets'],
+  ['天ぷら', '天ぷら|天麩羅|てんぷら|Japanese tempura'],
+  ['シュウマイ', 'シュウマイ|しゅうまい|焼売|Japanese steamed shumai dumplings'],
+  ['春巻き', '春巻き|春巻|fried spring rolls'],
+  ['ハンバーグ', 'ハンバーグ|Japanese hamburger steak patty'],
+  ['ミートソース', 'ミートソース|ボロネーゼ|pasta meat sauce packaged'],
+  ['レトルトカレー', 'レトルトカレー|カレーライス|ready to eat curry'],
+  ['レトルトご飯', 'パックご飯|パックごはん|レトルトご飯|microwave packaged cooked rice'],
+  ['冷凍チャーハン', '冷凍チャーハン|冷凍炒飯|frozen fried rice'],
+  ['ピラフ', 'ピラフ|pilaf rice package'],
+  ['冷凍野菜', '冷凍野菜|冷凍ブロッコリー|bag of frozen vegetables'],
+  ['フライドポテト', 'フライドポテト|frozen french fries'],
+  ['冷凍パスタ', '冷凍パスタ|冷凍スパゲッティ|packaged frozen pasta meal'],
+  ['ピザ', 'ピザ|ピッツァ|frozen or chilled pizza package'],
+  ['グラタン', 'グラタン|packaged gratin meal'],
+  ['ドリア', 'ドリア|Japanese rice casserole doria'],
+  ['肉まん', '肉まん|豚まん|中華まん|steamed meat buns'],
+  ['おでん', 'おでん|Japanese oden stew ingredients'],
+  ['鍋つゆ', '鍋つゆ|鍋の素|鍋スープ|Japanese hot pot soup base pouch'],
+  ['スープ', 'スープ|ポタージュ|packaged or instant soup'],
+  ['味噌汁', '味噌汁|みそ汁|instant miso soup sachets'],
+  ['ポテトサラダ', 'ポテトサラダ|potato salad'],
+  ['マカロニサラダ', 'マカロニサラダ|macaroni salad'],
+  ['きんぴら', 'きんぴら|金平|Japanese kinpira burdock side dish'],
+  ['煮物', '煮物|Japanese simmered vegetables side dish'],
+  ['寿司', '寿司|すし|鮨|sushi assortment'],
+  ['刺身', '刺身|さしみ|sashimi'],
+  ['キムチ', 'キムチ|packaged kimchi'],
+  ['梅干し', '梅干し|梅ぼし|pickled ume plums'],
+  ['たくあん', 'たくあん|沢庵|yellow pickled daikon'],
+  ['福神漬け', '福神漬け|福神漬|Japanese fukujinzuke pickles'],
+  ['佃煮', '佃煮|つくだ煮|Japanese tsukudani preserved food'],
+  ['チョコレート', 'チョコレート|チョコ|chocolate bars or pieces'],
+  ['クッキー', 'クッキー|ビスケット|cookies and biscuits'],
+  ['せんべい', 'せんべい|煎餅|Japanese rice crackers senbei'],
+  ['ポテトチップス', 'ポテトチップス|ポテチ|potato chips bag'],
+  ['スナック菓子', 'スナック菓子|savory snack foods'],
+  ['キャンディ', 'キャンディ|キャンデー|飴|wrapped hard candy'],
+  ['グミ', 'グミ|gummy candies'],
+  ['ガム', 'ガム|chewing gum package'],
+  ['ラムネ', 'ラムネ菓子|ラムネ|Japanese ramune candy'],
+  ['ケーキ', 'ケーキ|cake dessert slices'],
+  ['シュークリーム', 'シュークリーム|cream puff dessert'],
+  ['ドーナツ', 'ドーナツ|donuts pastries'],
+  ['どら焼き', 'どら焼き|ドラ焼き|どらやき|Japanese dorayaki red bean pancake'],
+  ['大福', '大福|Japanese daifuku rice cake'],
+  ['饅頭', '饅頭|まんじゅう|Japanese manju sweet buns'],
+  ['羊羹', '羊羹|ようかん|Japanese yokan bean jelly'],
+  ['団子', '団子|だんご|Japanese dango sweets on skewers'],
+  ['杏仁豆腐', '杏仁豆腐|almond jelly dessert'],
+  ['わらび餅', 'わらび餅|わらびもち|Japanese warabi mochi dessert'],
+  ['ホットケーキ', 'ホットケーキ|パンケーキ|cooked pancakes'],
+  ['カステラ', 'カステラ|Japanese castella sponge cake'],
+  ['バウムクーヘン', 'バウムクーヘン|バームクーヘン|Baumkuchen ring cake'],
+  ['カップデザート', 'デザートカップ|カップデザート|dessert cup'],
+  ['水', '飲料水|天然水|ミネラルウォーター|bottled drinking water'],
+  ['炭酸飲料', '炭酸飲料|サイダー|コーラ|carbonated soft drink bottle'],
+  ['スポーツ飲料', 'スポーツ飲料|スポーツドリンク|sports drink bottle'],
+  ['野菜ジュース', '野菜ジュース|野菜飲料|vegetable juice carton'],
+  ['トマトジュース', 'トマトジュース|tomato juice bottle'],
+  ['甘酒', '甘酒|Japanese amazake drink'],
+  ['ビール', 'ビール|beer can or bottle'],
+  ['チューハイ', 'チューハイ|酎ハイ|サワー|Japanese canned chu hi alcoholic drink'],
+  ['ワイン', 'ワイン|wine bottle'],
+  ['日本酒', '日本酒|清酒|Japanese sake bottle'],
+  ['焼酎', '焼酎|Japanese shochu bottle'],
+  ['ウイスキー', 'ウイスキー|ウィスキー|whiskey bottle'],
+  ['ココア', 'ココア|cocoa drink carton or powder'],
+  ['紅茶', '紅茶|black tea beverage or tea leaves'],
+  ['緑茶', '緑茶|煎茶|Japanese green tea beverage or tea leaves'],
+  ['麦茶', '麦茶|barley tea bottle or tea bags'],
+];
+function foodTextEvidence(results) {
+  const scores = new Map();
+  for (const raw of results) {
+    const text = raw
+      .normalize('NFKC')
+      .replace(/(?<=[ぁ-んァ-ヶ一-龯])\s+(?=[ぁ-んァ-ヶ一-龯])/g, '');
+    for (const [name, aliases] of FOOD_TYPES) {
+      if (!aliases) continue;
+      let score = 0;
+      for (const line of text.split(/\r?\n/)) {
+        if (/原材料|アレルギー|栄養成分|含む|製造者|販売者/.test(line)) continue;
+        const match = line.match(new RegExp(aliases, 'i'));
+        if (!match) continue;
+        const matched = match[0],
+          value = line.replace(/^(?:食品名|商品名|品名|名称|種類別)\s*[:：]\s*/, '').trim();
+        if (matched.length <= 1 && value !== matched) continue;
+        const full = value === matched,
+          explicit = value !== line.trim(),
+          specific = Math.min(15, matched.length * 1.6);
+        score = Math.max(score, (explicit ? 100 : full ? 85 : 65) + specific + (full ? 10 : 0));
+      }
+      if (score) scores.set(name, (scores.get(name) || 0) + score);
+    }
+  }
+  return scores;
+}
+function rankFoodTypes(results) {
+  return [...foodTextEvidence(results)]
+    .map(([value, score]) => ({ value, score: Math.min(135, score) }))
+    .filter((c) => c.value !== 'その他の食品' && c.score >= 5)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 5);
+}
+// --- JANコード検索と記憶 ---
+const MEMORY_KEY = 'tabemono-product-memory-v1';
+let currentCodes = [];
+let barcodeLoader;
+function validBarcode(code) {
+  const s = String(code).trim();
+  if (!/^\d{8}$|^\d{12,14}$/.test(s)) return false;
+  let sum = 0;
+  for (let i = s.length - 2, pos = 0; i >= 0; i--, pos++)
+    sum += Number(s[i]) * (pos % 2 === 0 ? 3 : 1);
+  return (10 - (sum % 10)) % 10 === Number(s.at(-1));
+}
+function getBarcodeLibrary() {
+  if (window.ZXing) return Promise.resolve(window.ZXing);
+  if (!barcodeLoader)
+    barcodeLoader = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
+      script.onload = () =>
+        window.ZXing ? resolve(window.ZXing) : reject(Error('barcode library unavailable'));
+      script.onerror = () => {
+        barcodeLoader = null;
+        script.remove();
+        reject(Error('barcode library unavailable'));
+      };
+      document.head.append(script);
+    });
+  return barcodeLoader;
+}
+async function detectPhotoBarcode(data) {
+  const codes = [];
+  try {
+    if (window.BarcodeDetector) {
+      const bitmap = await createImageBitmap(await (await fetch(data)).blob());
+      try {
+        const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'itf'] });
+        for (const hit of await detector.detect(bitmap))
+          if (validBarcode(hit.rawValue)) codes.push(hit.rawValue);
+      } finally {
+        bitmap.close();
+      }
+    }
+  } catch {}
+  if (codes.length) return codes;
+  try {
+    const Z = await getBarcodeLibrary(),
+      hints = new Map();
+    hints.set(Z.DecodeHintType.POSSIBLE_FORMATS, [
+      Z.BarcodeFormat.EAN_13,
+      Z.BarcodeFormat.EAN_8,
+      Z.BarcodeFormat.UPC_A,
+      Z.BarcodeFormat.ITF,
+    ]);
+    hints.set(Z.DecodeHintType.TRY_HARDER, true);
+    const reader = new Z.BrowserMultiFormatReader(hints);
+    try {
+      const img = new Image();
+      img.src = data;
+      await img.decode();
+      const result = await reader.decodeFromImageElement(img);
+      const code = result.getText();
+      if (validBarcode(code)) codes.push(code);
+    } finally {
+      reader.reset();
+    }
+  } catch {}
+  return codes;
+}
+function readMemory() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(MEMORY_KEY) || '[]');
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+function barcodeKey(code) {
+  return String(code).padStart(14, '0');
+}
+// Remember confirmed names for matching JAN codes; no image matching is used.
+function learnedMatches(codes, rows = readMemory()) {
+  const keys = new Set(codes.map(barcodeKey));
+  return rows
+    .filter((row) => row.codes?.some((code) => keys.has(barcodeKey(code))))
+    .map((row) => ({ value: row.name, score: 300, source: '過去の登録・バーコード一致' }));
+}
+function rememberFood(name, codes) {
+  if (!codes.length) return;
+  const keys = new Set(codes.map(barcodeKey));
+  const rows = readMemory().filter((row) => !row.codes?.some((code) => keys.has(barcodeKey(code))));
+  rows.unshift({ name, codes: [...new Set(codes)], at: Date.now() });
+  try {
+    localStorage.setItem(MEMORY_KEY, JSON.stringify(rows.slice(0, 150)));
+  } catch {}
+}
+const CATEGORY_TAGS = [
+  ['納豆', /natto|fermented-soybeans/],
+  ['豆腐', /tofu/],
+  ['牛乳', /cow-milk|milks$/],
+  ['ヨーグルト', /yogurt|yoghurt/],
+  ['チーズ', /cheeses/],
+  ['豆乳', /soy-milk|soy-drinks/],
+  ['食パン', /sandwich-breads|sliced-breads/],
+  ['パン', /breads/],
+  ['卵', /eggs$/],
+  ['ソーセージ', /sausages/],
+  ['ハム', /hams$/],
+  ['豚肉', /pork/],
+  ['牛肉', /beef/],
+  ['鶏肉', /chicken/],
+  ['麺類', /noodles|pastas/],
+  ['餃子', /dumplings|gyoza/],
+  ['かつお節', /katsuobushi|bonito[- ]flakes|dried[- ]bonito/],
+  ['だし', /dashi|soup-stock/],
+  ['煮干し', /dried-sardines|dried-anchovies/],
+  ['昆布', /kombu|kelp/],
+  ['わかめ', /wakame/],
+  ['海苔', /nori/],
+  ['魚', /fish$/],
+  ['ツナ缶', /canned-tuna/],
+  ['味噌', /miso/],
+  ['醤油', /soy-sauce/],
+  ['お菓子', /confectionery|biscuits|chocolates/],
+];
+function productFoodCandidates(product) {
+  const words = [
+      product.generic_name_ja,
+      product.product_name_ja,
+      product.generic_name,
+      product.product_name,
+      product.categories,
+      ...(product.categories_tags || []).map((tag) =>
+        tag.replace(/^[a-z]{2}:/i, '').replaceAll('-', ' '),
+      ),
+    ].filter(Boolean),
+    text = rankFoodTypes(words),
+    tags = (product.categories_tags || []).join(' ').toLowerCase();
+  const tagMatches = CATEGORY_TAGS.filter(([, re]) => re.test(tags)).map(([value]) => ({
+    value,
+    score: 155,
+    source: '商品データベース',
+  }));
+  const candidates = [
+    ...text.map((c) => ({ ...c, score: 200 + c.score / 10, source: '商品データベース' })),
+    ...tagMatches,
+  ];
   return candidates;
 }
-function rankNameLines(passes){const grouped=new Map();for(const pass of passes){const local=new Map();for(const candidate of nameLineCandidates(pass)){const old=local.get(candidate.value);if(!old||candidate.score>old.score)local.set(candidate.value,candidate)}for(const candidate of local.values()){const old=grouped.get(candidate.value);grouped.set(candidate.value,{...candidate,score:Math.max(old?.score||0,candidate.score),votes:(old?.votes||0)+1})}}return [...grouped.values()].map(c=>({...c,rank:c.score+Math.min(30,(c.votes-1)*12)})).filter(c=>c.score>=65||c.votes>=2).sort((a,b)=>b.rank-a.rank)}
-function rankCandidates(results,extract){const grouped=new Map();for(const text of results){const seen=new Set();for(const candidate of extract(text)){const key=candidate.value+'|'+(candidate.type||'');if(seen.has(key))continue;seen.add(key);const old=grouped.get(key);grouped.set(key,{...candidate,score:Math.max(old?.score||0,candidate.score),votes:(old?.votes||0)+1})}}return [...grouped.values()].sort((a,b)=>(b.score+Math.min(30,(b.votes-1)*10))-(a.score+Math.min(30,(a.votes-1)*10)))}
-function extractDate(text){return rankCandidates([text],dateCandidates)[0]?.value||''}
-function extractName(text){return rankCandidates([text],nameCandidates)[0]?.value||''}
-async function enhancePhoto(data){const img=new Image();img.src=data;await img.decode();const canvas=document.createElement('canvas'),scale=Math.min(1.7,2800/Math.max(img.naturalWidth,img.naturalHeight));canvas.width=Math.max(1,Math.round(img.naturalWidth*scale));canvas.height=Math.max(1,Math.round(img.naturalHeight*scale));const c=canvas.getContext('2d');c.drawImage(img,0,0,canvas.width,canvas.height);const pixels=c.getImageData(0,0,canvas.width,canvas.height),p=pixels.data;for(let i=0;i<p.length;i+=4){const gray=(p[i]*.299+p[i+1]*.587+p[i+2]*.114);const v=Math.max(0,Math.min(255,(gray-128)*1.65+128));p[i]=p[i+1]=p[i+2]=v}c.putImageData(pixels,0,0);return canvas.toDataURL('image/png')}
-// Broad food categories, rather than brand or product names. The English
-// descriptions are visual prompts; Japanese aliases support package text.
-const FOOD_TYPES=[
-['納豆','Japanese natto fermented soybeans in a small food package','納豆|なっとう|ナットウ|natto'],['豆腐','tofu soybean curd in a rectangular plastic container','豆腐|とうふ|トウフ|tofu'],['牛乳','milk in a carton or bottle','牛乳|生乳|ミルク|milk'],['ヨーグルト','yogurt in a cup or tub','ヨーグルト|yogurt'],['チーズ','cheese or packaged cheese slices','チーズ|cheese'],['バター','butter in a package','バター|butter'],['卵','eggs in an egg carton','鶏卵|たまご|卵|egg'],['ハム','sliced ham in a food package','ハム|ham'],['ソーセージ','sausages or wieners in a package','ソーセージ|ウインナー|ウィンナー|sausage'],['ベーコン','bacon in a package','ベーコン|bacon'],['豚肉','raw pork meat in a supermarket tray','豚肉|豚こま|ポーク'],['牛肉','raw beef in a supermarket tray','牛肉|牛こま|ビーフ'],['鶏肉','raw chicken meat in a supermarket tray','鶏肉| chicken|とり肉'],['魚','fish or sashimi in a supermarket tray','鮮魚|刺身|さしみ|切身|魚'],['ツナ缶','canned tuna','ツナ缶|ツナ|まぐろ油漬け'],['缶詰','canned food in a metal can','缶詰'],['食パン','sliced white bread in a plastic bag','食パン'],['パン','bread roll or pastry','パン|bread'],['米','rice grains in a bag or cooked rice','精米|米飯|ごはん'],['麺類','packaged noodles, ramen, pasta or soba','うどん|そば|ラーメン|パスタ|そうめん|焼きそば|麺'],['冷凍食品','packaged frozen food','冷凍食品'],['餃子','Japanese gyoza dumplings in a package','餃子|ぎょうざ|ギョーザ'],['惣菜','packaged Japanese prepared side dish','惣菜|そうざい|おかず'],['弁当','Japanese bento meal in a box','弁当|べんとう'],['サラダ','prepared salad in a container','サラダ'],['レタス','fresh lettuce','レタス'],['キャベツ','fresh cabbage','キャベツ'],['白菜','Chinese napa cabbage','白菜'],['ほうれん草','fresh spinach','ほうれん草|ほうれんそう'],['ブロッコリー','fresh broccoli','ブロッコリー'],['にんじん','fresh carrots','にんじん|ニンジン|人参'],['大根','Japanese daikon radish','大根|だいこん'],['玉ねぎ','fresh onions','玉ねぎ|たまねぎ|玉葱'],['じゃがいも','fresh potatoes','じゃがいも|ジャガイモ|馬鈴薯'],['きゅうり','fresh cucumbers','きゅうり|キュウリ'],['トマト','fresh tomatoes','トマト'],['なす','fresh eggplants','なす|ナス|茄子'],['ピーマン','fresh green peppers','ピーマン'],['きのこ','fresh mushrooms in a tray','きのこ|しめじ|えのき|しいたけ|舞茸'],['もやし','fresh bean sprouts in a bag','もやし'],['りんご','fresh apples','りんご|リンゴ|林檎'],['バナナ','fresh bananas','バナナ'],['みかん','mandarin oranges','みかん|ミカン'],['いちご','fresh strawberries','いちご|イチゴ|苺'],['果物','fresh fruit','果物|フルーツ'],['野菜','fresh vegetables','野菜'],['漬物','Japanese pickled vegetables','漬物|キムチ|たくあん'],['味噌','Japanese miso paste container','味噌|みそ|ミソ'],['醤油','soy sauce in a bottle','醤油|しょうゆ'],['ドレッシング','salad dressing bottle','ドレッシング'],['調味料','packaged cooking seasoning','調味料|たれ|ソース'],['豆乳','soy milk carton','豆乳'],['ジュース','fruit juice bottle or carton','ジュース|果汁'],['お茶','tea beverage in a bottle','緑茶|麦茶|紅茶|お茶'],['コーヒー','coffee drink in a bottle or carton','コーヒー'],['飲料','beverage bottle or carton','飲料'],['ゼリー','jelly dessert in a cup','ゼリー'],['プリン','custard pudding cup','プリン'],['アイス','ice cream or frozen dessert','アイス'],['お菓子','packaged sweets candy or snacks','菓子|スナック|チョコレート|クッキー'],['かつお節','Japanese katsuobushi bonito fish flakes, thin dried shaved bonito flakes in a transparent food package','かつお\s*節|鰹\s*節|カツオ\s*節|かつおぶし|カツオブシ|花かつお|花鰹|かつお削り(?:ぶし|節)?|鰹削り(?:ぶし|節)?|katsuobushi|bonito flakes'],['だし','Japanese dashi soup stock powder or sachets','だしの素|だしパック|和風だし|出汁|顆粒だし|粉末だし|dashi'],['煮干し','dried small sardines or dried anchovies','煮干し|にぼし|いりこ|dried sardines'],['昆布','dried kombu kelp in a package','昆布|こんぶ|昆布だし|kombu'],['わかめ','dried wakame seaweed','わかめ|ワカメ|若布|wakame'],['海苔','dried nori seaweed sheets','海苔|焼きのり|焼のり|味付けのり|nori'],['乾物','Japanese shelf stable dried food','乾物|干しえび|切り干し大根|乾燥食品'],['その他の食品','other food or an unclear close-up of food packaging','']
-];
-// Everyday foods sold in Japanese supermarkets, including unpackaged items.
-// Each row is a broad Japanese food name, an English visual description, and OCR aliases.
-const EXTRA_FOOD_GROUPS={
-'野菜・豆類':`アスパラガス|fresh green asparagus|アスパラガス;オクラ|fresh okra|オクラ;かぼちゃ|kabocha squash or pumpkin|かぼちゃ,カボチャ,南瓜;さつまいも|Japanese sweet potatoes|さつまいも,サツマイモ,薩摩芋;里芋|taro root|里芋,さといも;長芋|Japanese nagaimo yam|長芋,ながいも,山芋;ごぼう|burdock root|ごぼう,ゴボウ,牛蒡;れんこん|lotus root|れんこん,レンコン,蓮根;小松菜|komatsuna leafy greens|小松菜;チンゲン菜|bok choy|チンゲン菜,青梗菜;水菜|mizuna greens|水菜;春菊|chrysanthemum greens|春菊;ニラ|garlic chives|ニラ,韮;長ねぎ|Japanese long green onions|長ねぎ,長ネギ,長葱,白ねぎ;青ねぎ|green scallions|青ねぎ,青ネギ,小ねぎ,万能ねぎ;にんにく|garlic bulbs|にんにく,ニンニク,大蒜;しょうが|ginger root|しょうが,ショウガ,生姜;セロリ|celery stalks|セロリ;大葉|green shiso leaves|大葉,青じそ,青シソ;パプリカ|red yellow bell peppers|パプリカ;枝豆|green edamame soybeans|枝豆,えだまめ;そら豆|broad beans|そら豆,空豆,ソラマメ;グリーンピース|green peas|グリーンピース;いんげん|green beans|いんげん,インゲン;とうもろこし|corn on the cob|とうもろこし,トウモロコシ,スイートコーン;カリフラワー|cauliflower|カリフラワー;ズッキーニ|zucchini|ズッキーニ;大豆|dried soybeans|大豆,水煮大豆;ひよこ豆|chickpeas|ひよこ豆,ガルバンゾ;レンズ豆|lentils|レンズ豆;ビーンズ|mixed beans|ミックスビーンズ,金時豆,うずら豆;春雨|clear glass noodles|春雨,はるさめ`,
-'果物':`ぶどう|fresh grapes|ぶどう,ブドウ,葡萄,シャインマスカット;なし|Japanese pear|梨,和梨,洋梨,ラフランス;桃|fresh peaches|白桃,黄桃,桃,ピーチ;柿|persimmon fruit|柿,かき;キウイ|kiwi fruit|キウイ,キウイフルーツ;パイナップル|pineapple fruit|パイナップル;マンゴー|mango fruit|マンゴー;メロン|melon fruit|メロン;すいか|watermelon|すいか,スイカ,西瓜;オレンジ|orange fruit|オレンジ,ネーブル;グレープフルーツ|grapefruit|グレープフルーツ;レモン|lemons|レモン;ブルーベリー|blueberries|ブルーベリー;さくらんぼ|cherries|さくらんぼ,サクランボ;アボカド|avocado fruit|アボカド;プルーン|dried plums or prunes|プルーン;ドライフルーツ|dried fruit in a bag|ドライフルーツ,レーズン,干しぶどう`,
-'肉・卵加工品':`ひき肉|ground minced meat on a tray|ひき肉,挽肉,ミンチ,合挽;鶏むね肉|raw chicken breast|鶏むね,鶏胸肉,むね肉;鶏もも肉|raw chicken thighs|鶏もも,鶏腿肉,もも肉;ささみ|raw chicken tenderloins|ささみ,ササミ;手羽先|raw chicken wings|手羽先,手羽元;牛ステーキ|beef steak|牛ステーキ,ステーキ肉;豚バラ肉|pork belly slices|豚バラ,豚ばら;豚ロース|pork loin meat|豚ロース,トンカツ用;鶏レバー|chicken liver|鶏レバー,鶏肝;焼豚|char siu roast pork|焼豚,焼き豚,チャーシュー;サラダチキン|packaged cooked salad chicken|サラダチキン;ローストビーフ|packaged roast beef|ローストビーフ;肉団子|meatballs|肉団子,ミートボール;うずら卵|quail eggs|うずら卵,うずらの卵;温泉卵|soft boiled Japanese onsen egg|温泉卵,温泉たまご;卵焼き|Japanese rolled omelet tamagoyaki|卵焼き,玉子焼き,だし巻き卵`,
-'魚介類・水産加工品':`鮭|salmon fillet|鮭,サケ,サーモン,塩鮭;さば|mackerel fish|鯖,さば,サバ;いわし|sardines|鰯,いわし,イワシ;あじ|horse mackerel fish|鯵,アジ,真あじ;さんま|Pacific saury fish|さんま,サンマ,秋刀魚;まぐろ|tuna fish sashimi|まぐろ,マグロ,鮪;かつお|bonito fish steak|刺身用かつお,鰹たたき,カツオたたき;ぶり|yellowtail fish|ぶり,ブリ,鰤;たら|cod fish fillets|真鱈,たら切身,タラ,鱈;ししゃも|smelt fish|ししゃも,シシャモ;うなぎ|grilled eel|うなぎ,ウナギ,鰻;えび|shrimp prawns|えび,エビ,海老;かに|crab meat|かに,カニ,蟹;いか|squid|いか,イカ,烏賊;たこ|octopus tentacles|たこ,タコ,蛸;ほたて|scallops|ほたて,ホタテ,帆立;あさり|clams|あさり,アサリ,浅利;しじみ|small shijimi clams|しじみ,シジミ;牡蠣|oysters|牡蠣,カキ,かき;明太子|spicy cod roe mentaiko|明太子,めんたいこ;たらこ|cod roe|たらこ,タラコ;しらす|whitebait fish|しらす,シラス,ちりめんじゃこ;いくら|salmon roe|いくら,イクラ;干物|Japanese dried fish|干物,ひもの,一夜干し;ちくわ|Japanese fish cake chikuwa|ちくわ,チクワ,竹輪;かまぼこ|Japanese fish cake kamaboko|かまぼこ,カマボコ,蒲鉾;はんぺん|white fluffy fish cake hanpen|はんぺん,ハンペン;さつま揚げ|fried fish cake satsuma age|さつま揚げ,薩摩揚げ;カニカマ|imitation crab sticks|カニカマ,かにかま,カニ風味かまぼこ;魚肉ソーセージ|Japanese fish sausage|魚肉ソーセージ;さば缶|canned mackerel|さば缶,サバ缶,鯖缶,さば水煮,さば味噌煮`,
-'乳製品・植物性食品':`クリーム|fresh whipping cream carton|生クリーム,ホイップクリーム,純生クリーム;マーガリン|margarine in a tub|マーガリン;練乳|condensed milk tube|練乳,コンデンスミルク;粉ミルク|milk powder in a can|粉ミルク,脱脂粉乳;飲むヨーグルト|drinkable yogurt in a bottle|飲むヨーグルト,のむヨーグルト;乳酸菌飲料|probiotic milk drink bottles|乳酸菌飲料,ヤクルト;油揚げ|Japanese fried tofu aburaage|油揚げ,あぶらあげ,薄揚げ;厚揚げ|thick fried tofu atsuage|厚揚げ,あつあげ;がんもどき|fried tofu fritters ganmodoki|がんもどき,がんも;高野豆腐|freeze dried koya tofu|高野豆腐,凍り豆腐;おから|soy pulp okara|おから,卯の花;豆乳ヨーグルト|soy yogurt in a container|豆乳ヨーグルト;こんにゃく|Japanese konjac jelly food block|こんにゃく,コンニャク,蒟蒻;しらたき|konjac shirataki noodles|しらたき,白滝;湯葉|soybean curd skin yuba|湯葉,ゆば`,
-'米・パン・麺・粉類':`玄米|brown rice grains|玄米;もち米|glutinous rice grains|もち米,餅米;雑穀米|mixed multigrain rice|雑穀米,十六穀,五穀米;もち|Japanese rice cakes mochi|切り餅,切りもち,丸餅,おもち;シリアル|breakfast cereal|シリアル,コーンフレーク,グラノーラ;オートミール|oat flakes|オートミール,オーツ麦;うどん|Japanese thick udon noodles|うどん,饂飩;そば|Japanese buckwheat soba noodles|そば,蕎麦;そうめん|thin Japanese somen noodles|そうめん,素麺,ひやむぎ;ラーメン|packaged ramen noodles|ラーメン,中華麺,中華めん;焼きそば|packaged yakisoba noodles|焼きそば,焼そば,焼きソバ;パスタ|dry Italian pasta spaghetti|パスタ,スパゲッティ,スパゲティ,マカロニ;カップ麺|instant cup noodles|カップ麺,カップヌードル,即席カップめん;インスタント麺|instant noodle packets|即席めん,即席麺,インスタントラーメン;小麦粉|flour bag|小麦粉,薄力粉,強力粉,中力粉;片栗粉|potato starch bag|片栗粉,かたくり粉;パン粉|panko breadcrumbs|パン粉;米粉|rice flour bag|米粉;ホットケーキミックス|pancake mix bag|ホットケーキミックス,パンケーキミックス;餃子の皮|round dumpling wrappers|餃子の皮,ギョーザの皮;春巻きの皮|spring roll wrappers|春巻きの皮,春巻の皮;ロールパン|bread rolls|ロールパン,バターロール;クロワッサン|croissant pastries|クロワッサン;ベーグル|bagel bread|ベーグル;菓子パン|sweet Japanese bread buns|菓子パン,あんぱん,クリームパン,メロンパン;サンドイッチ|sandwiches in clear package|サンドイッチ,サンドウィッチ;おにぎり|Japanese rice ball onigiri|おにぎり,おむすび`,
-'調味料・油・乾物':`塩|table salt in package|食塩,岩塩,粗塩,天然塩;砂糖|sugar bag|砂糖,上白糖,グラニュー糖,きび砂糖;酢|rice vinegar bottle|米酢,穀物酢,黒酢,調味酢;みりん|Japanese mirin cooking seasoning|みりん,味醂;料理酒|Japanese cooking sake bottle|料理酒,清酒;食用油|cooking oil bottle|食用油,サラダ油,なたね油,キャノーラ油;オリーブオイル|olive oil bottle|オリーブオイル,オリーブ油;ごま油|sesame oil bottle|ごま油,胡麻油;マヨネーズ|mayonnaise squeeze bottle|マヨネーズ;ケチャップ|tomato ketchup bottle|ケチャップ;ソース|Japanese brown sauce bottle|ウスターソース,とんかつソース,中濃ソース,お好みソース;ポン酢|ponzu citrus soy sauce bottle|ポン酢,ぽん酢;めんつゆ|Japanese noodle soup base bottle|めんつゆ,麺つゆ;白だし|Japanese white dashi stock bottle|白だし;焼肉のたれ|Japanese barbecue sauce bottle|焼肉のたれ,焼肉のタレ;わさび|wasabi tube|わさび,山葵,ワサビ;からし|Japanese mustard tube|からし,辛子,マスタード;こしょう|black pepper spice jar|こしょう,胡椒,コショウ,ブラックペッパー;唐辛子|chili pepper spice|唐辛子,とうがらし,七味,一味;カレー粉|curry powder spice|カレー粉,カレーパウダー;カレールー|Japanese curry roux blocks in a box|カレールウ,カレールー,カレー固形;シチュールー|Japanese stew roux box|シチュールウ,シチュールー;コンソメ|bouillon stock cubes|コンソメ,ブイヨン;鶏ガラスープ|chicken stock powder|鶏ガラスープ,鶏がらスープ;ごま|sesame seeds in a bag|いりごま,すりごま,白ごま,黒ごま,胡麻;青のり|green seaweed powder aonori|青のり,青海苔;ひじき|dried hijiki seaweed|ひじき,ヒジキ,鹿尾菜;切り干し大根|dried shredded daikon radish|切り干し大根,切干大根;干ししいたけ|dried shiitake mushrooms|干ししいたけ,干し椎茸,乾燥しいたけ;きくらげ|dried wood ear mushrooms|きくらげ,キクラゲ,木耳;麩|Japanese dried wheat gluten fu|焼麩,焼き麩,お麩;ふりかけ|Japanese rice seasoning furikake|ふりかけ;お茶漬けの素|ochazuke rice seasoning sachets|お茶漬け,茶づけ,お茶づけ;ジャム|fruit jam jar|ジャム,マーマレード;はちみつ|honey bottle or jar|はちみつ,蜂蜜,ハチミツ;ピーナッツバター|peanut butter jar|ピーナッツバター;ナッツ|mixed nuts in a bag|ナッツ,アーモンド,カシューナッツ,くるみ,ピスタチオ;トマト缶|canned tomatoes|トマト缶,ホールトマト,カットトマト;コーン缶|canned sweet corn|コーン缶,スイートコーン缶`,
-'惣菜・レトルト・冷凍食品':`から揚げ|Japanese fried chicken karaage|から揚げ,唐揚げ,からあげ,カラアゲ;とんかつ|breaded pork cutlet tonkatsu|とんかつ,トンカツ,豚カツ;コロッケ|breaded Japanese croquettes|コロッケ;メンチカツ|breaded minced meat cutlets|メンチカツ,ミンチカツ;天ぷら|Japanese tempura|天ぷら,天麩羅,てんぷら;シュウマイ|Japanese steamed shumai dumplings|シュウマイ,しゅうまい,焼売;春巻き|fried spring rolls|春巻き,春巻;ハンバーグ|Japanese hamburger steak patty|ハンバーグ;ミートソース|pasta meat sauce packaged|ミートソース,ボロネーゼ;レトルトカレー|ready to eat curry in a pouch|レトルトカレー,カレーライス;レトルトご飯|microwave packaged cooked rice|パックご飯,パックごはん,レトルトご飯;冷凍チャーハン|frozen fried rice in a bag|冷凍チャーハン,冷凍炒飯;ピラフ|pilaf rice package|ピラフ;冷凍野菜|bag of frozen vegetables|冷凍野菜,冷凍ブロッコリー;フライドポテト|frozen french fries|フライドポテト;冷凍パスタ|packaged frozen pasta meal|冷凍パスタ,冷凍スパゲッティ;ピザ|frozen or chilled pizza package|ピザ,ピッツァ;グラタン|packaged gratin meal|グラタン;ドリア|Japanese rice casserole doria|ドリア;肉まん|steamed meat buns|肉まん,豚まん,中華まん;おでん|Japanese oden stew ingredients|おでん;鍋つゆ|Japanese hot pot soup base pouch|鍋つゆ,鍋の素,鍋スープ;スープ|packaged or instant soup|スープ,ポタージュ;味噌汁|instant miso soup sachets|味噌汁,みそ汁;ポテトサラダ|potato salad in container|ポテトサラダ;マカロニサラダ|macaroni salad in container|マカロニサラダ;きんぴら|Japanese kinpira burdock side dish|きんぴら,金平;煮物|Japanese simmered vegetables side dish|煮物;寿司|sushi assortment in a box|寿司,すし,鮨;刺身|sashimi in a supermarket tray|刺身,さしみ;キムチ|packaged kimchi|キムチ;梅干し|pickled ume plums|梅干し,梅ぼし;たくあん|yellow pickled daikon|たくあん,沢庵;福神漬け|Japanese fukujinzuke pickles|福神漬け,福神漬;佃煮|Japanese tsukudani preserved food|佃煮,つくだ煮`,
-'菓子・デザート':`チョコレート|chocolate bars or pieces|チョコレート,チョコ;クッキー|cookies and biscuits|クッキー,ビスケット;せんべい|Japanese rice crackers senbei|せんべい,煎餅;ポテトチップス|potato chips bag|ポテトチップス,ポテチ;スナック菓子|savory snack foods in bags|スナック菓子;キャンディ|wrapped hard candy|キャンディ,キャンデー,飴;グミ|gummy candies|グミ;ガム|chewing gum package|ガム;ラムネ|Japanese ramune candy|ラムネ菓子,ラムネ;ケーキ|cake dessert slices|ケーキ;シュークリーム|cream puff dessert|シュークリーム;ドーナツ|donuts pastries|ドーナツ;どら焼き|Japanese dorayaki red bean pancake|どら焼き,ドラ焼き,どらやき;大福|Japanese daifuku rice cake|大福;饅頭|Japanese manju sweet buns|饅頭,まんじゅう;羊羹|Japanese yokan bean jelly|羊羹,ようかん;団子|Japanese dango sweets on skewers|団子,だんご;杏仁豆腐|almond jelly dessert|杏仁豆腐;わらび餅|Japanese warabi mochi dessert|わらび餅,わらびもち;ホットケーキ|cooked pancakes|ホットケーキ,パンケーキ;カステラ|Japanese castella sponge cake|カステラ;バウムクーヘン|Baumkuchen ring cake|バウムクーヘン,バームクーヘン;カップデザート|dessert cup in a package|デザートカップ,カップデザート`,
-'飲料':`水|bottled drinking water|飲料水,天然水,ミネラルウォーター;炭酸飲料|carbonated soft drink bottle|炭酸飲料,サイダー,コーラ;スポーツ飲料|sports drink bottle|スポーツ飲料,スポーツドリンク;野菜ジュース|vegetable juice carton|野菜ジュース,野菜飲料;トマトジュース|tomato juice bottle|トマトジュース;甘酒|Japanese amazake drink|甘酒;ビール|beer can or bottle|ビール;チューハイ|Japanese canned chu hi alcoholic drink|チューハイ,酎ハイ,サワー;ワイン|wine bottle|ワイン;日本酒|Japanese sake bottle|日本酒,清酒;焼酎|Japanese shochu bottle|焼酎;ウイスキー|whiskey bottle|ウイスキー,ウィスキー;ココア|cocoa drink carton or powder|ココア;紅茶|black tea beverage or tea leaves|紅茶;緑茶|Japanese green tea beverage or tea leaves|緑茶,煎茶;麦茶|barley tea bottle or tea bags|麦茶`
+function mergeFoodCandidates(...groups) {
+  const best = new Map();
+  for (const group of groups)
+    for (const c of group) {
+      const old = best.get(c.value);
+      if (!old || c.score > old.score) best.set(c.value, c);
+    }
+  return [...best.values()].sort((a, b) => b.score - a.score).slice(0, 5);
+}
+async function lookupBarcode(code) {
+  const response = await fetch(`/api/product/${encodeURIComponent(code)}`, {
+    signal: AbortSignal.timeout(13000),
+  });
+  if (!response.ok) throw Error('product lookup failed');
+  const data = await response.json();
+  return data.status === 1 && data.product ? data.product : null;
+}
+function showCandidates(names) {
+  const box = $('ocrCandidates');
+  box.replaceChildren();
+  const group = el('div', 'candidate-group', '食品名候補：');
+  if (!names.length)
+    group.append(el('span', '', '食品の種類を判定できませんでした。食品名を入力してください。'));
+  for (const c of names) {
+    const b = el('button', '', c.value);
+    b.type = 'button';
+    if (c.source) b.title = c.source;
+    b.onclick = () => {
+      $('name').value = c.value;
+      $('name').setCustomValidity('');
+    };
+    group.append(b);
+  }
+  box.append(group);
+}
+let ocrLoader;
+function loadOCR() {
+  if (window.Tesseract) return Promise.resolve(window.Tesseract);
+  if (!ocrLoader)
+    ocrLoader = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js';
+      script.onload = () => resolve(window.Tesseract);
+      script.onerror = () => {
+        ocrLoader = null;
+        script.remove();
+        reject(new Error('OCRを読み込めません'));
+      };
+      document.head.append(script);
+    });
+  return ocrLoader;
+}
+// --- 検索操作とフォームイベント ---
+let barcodeRequest = 0;
+async function searchBarcode(raw) {
+  const code = String(raw).normalize('NFKC').replace(/[\s-]/g, '');
+  const request = ++barcodeRequest,
+    box = $('productMatch');
+  $('ocrCandidates').replaceChildren();
+  if (!validBarcode(code)) {
+    currentCodes = [];
+    $('barcodeSearch').disabled = false;
+    box.textContent = 'バーコード番号が正しくありません。もう一度確認してください。';
+    return;
+  }
+  $('barcodeNumber').value = code;
+  currentCodes = [code];
+  const learned = learnedMatches([code]);
+  if (learned.length) {
+    showCandidates(mergeFoodCandidates(learned));
+    box.textContent = '過去に登録したバーコードと一致しました。';
+    return;
+  }
+  box.textContent = '商品データベースを検索中…';
+  $('barcodeSearch').disabled = true;
+  try {
+    const product = await lookupBarcode(code);
+    if (request !== barcodeRequest) return;
+    if (!product) {
+      box.textContent =
+        '商品データベースに登録されていません。食品名を入力して保存すると、次回このバーコードから候補を出せます。';
+      return;
+    }
+    const title =
+      product.product_name_ja ||
+      product.product_name ||
+      product.generic_name_ja ||
+      product.generic_name ||
+      '登録商品';
+    box.textContent = `一致した商品：${title}　出典：Open Food Facts`;
+    const link = el('a', '', '商品情報');
+    link.href = `https://world.openfoodfacts.org/product/${code}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    box.append(' ', link);
+    const candidates = mergeFoodCandidates(productFoodCandidates(product));
+    showCandidates(candidates);
+  } catch {
+    if (request === barcodeRequest)
+      box.textContent =
+        '商品データベースに接続できませんでした。サーバーや通信を確認するか、食品名を手入力してください。';
+  } finally {
+    if (request === barcodeRequest) $('barcodeSearch').disabled = false;
+  }
+}
+function chooseBarcodes(codes) {
+  const unique = [...new Map(codes.map((c) => [barcodeKey(c), c])).values()];
+  if (unique.length === 1) {
+    searchBarcode(unique[0]);
+    return;
+  }
+  const box = $('productMatch');
+  box.replaceChildren(
+    el('span', '', '複数のバーコードを検出しました。登録する商品の番号を選択してください。'),
+  );
+  for (const code of unique) {
+    const b = el('button', 'secondary', code);
+    b.type = 'button';
+    b.onclick = () => searchBarcode(code);
+    box.append(b);
+  }
+}
+$('barcodeNumber').addEventListener('input', () => {
+  barcodeRequest++;
+  currentCodes = [];
+  $('barcodeSearch').disabled = false;
+  $('productMatch').textContent = '';
+  $('ocrCandidates').replaceChildren();
+});
+$('barcodeSearch').onclick = () => searchBarcode($('barcodeNumber').value);
+$('barcodeNumber').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    searchBarcode(e.target.value);
+  }
+});
+$('barcodePhotos').onclick = async () => {
+  if (!photos.length) {
+    toast('バーコードが写った写真を追加してください');
+    return;
+  }
+  const request = ++barcodeRequest,
+    box = $('productMatch');
+  $('barcodePhotos').disabled = true;
+  box.textContent = '追加した写真からバーコードを探しています…';
+  const codes = [];
+  try {
+    for (const image of [...photos]) {
+      if (request !== barcodeRequest) return;
+      codes.push(...(await detectPhotoBarcode(image)));
+    }
+    if (request !== barcodeRequest) return;
+    if (codes.length) chooseBarcodes(codes);
+    else
+      box.textContent =
+        'バーコードを読み取れませんでした。専用カメラで撮影するか、番号を入力してください。';
+  } finally {
+    $('barcodePhotos').disabled = false;
+  }
 };
-for(const group of Object.values(EXTRA_FOOD_GROUPS))for(const row of group.split(';')){const [name,prompt,aliases]=row.split('|');if(name&&!FOOD_TYPES.some(r=>r[0]===name))FOOD_TYPES.push([name,prompt,aliases.split(',').join('|')+'|'+prompt.split(' in ')[0].replace(/[^a-zA-Z -]/g,'')])}
-const BASE_GROUPS={
-'野菜・豆類':'レタス,キャベツ,白菜,ほうれん草,ブロッコリー,にんじん,大根,玉ねぎ,じゃがいも,きゅうり,トマト,なす,ピーマン,きのこ,もやし,野菜',
-'果物':'りんご,バナナ,みかん,いちご,果物','肉・卵加工品':'卵,ハム,ソーセージ,ベーコン,豚肉,牛肉,鶏肉','魚介類・水産加工品':'魚,ツナ缶,缶詰','乳製品・植物性食品':'納豆,豆腐,牛乳,ヨーグルト,チーズ,バター,豆乳','米・パン・麺・粉類':'食パン,パン,米,麺類','調味料・油・乾物':'調味料,味噌,醤油,ドレッシング,かつお節,だし,煮干し,昆布,わかめ,海苔,乾物','惣菜・レトルト・冷凍食品':'冷凍食品,餃子,惣菜,弁当,サラダ,漬物','菓子・デザート':'ゼリー,プリン,アイス,お菓子','飲料':'ジュース,お茶,コーヒー,飲料'};
-const FOOD_GROUP_PROMPTS={'野菜・豆類':'fresh vegetables legumes or root crops','果物':'fresh or dried fruit','肉・卵加工品':'meat poultry eggs or processed meat products','魚介類・水産加工品':'fish shellfish seafood or processed fish products','乳製品・植物性食品':'milk dairy yogurt tofu or fermented soy products','米・パン・麺・粉類':'rice bread noodles flour or grain products','調味料・油・乾物':'a package of cooking seasoning sauce oil spices dried food or seaweed','惣菜・レトルト・冷凍食品':'Japanese prepared food frozen meal ready to eat or pickled food','菓子・デザート':'sweets snacks candy ice cream or desserts','飲料':'bottled canned or cartoned beverages'};
-const FOOD_GROUPS=Object.fromEntries(Object.keys(EXTRA_FOOD_GROUPS).map(group=>[group,new Set([...(BASE_GROUPS[group]||'').split(','),...EXTRA_FOOD_GROUPS[group].split(';').map(row=>row.split('|')[0])])]));
-function foodTextEvidence(results){const scores=new Map();for(const raw of results){const text=raw.normalize('NFKC').replace(/(?<=[ぁ-んァ-ヶ一-龯])\s+(?=[ぁ-んァ-ヶ一-龯])/g,'');for(const [name,,aliases] of FOOD_TYPES){if(!aliases)continue;let score=0;for(const line of text.split(/\r?\n/)){if(/原材料|アレルギー|栄養成分|含む|製造者|販売者/.test(line))continue;const match=line.match(new RegExp(aliases,'i'));if(!match)continue;const matched=match[0],value=line.replace(/^(?:食品名|商品名|品名|名称|種類別)\s*[:：]\s*/,'').trim();if(matched.length<=1&&value!==matched)continue;const full=value===matched,explicit=value!==line.trim(),specific=Math.min(15,matched.length*1.6);score=Math.max(score,(explicit?100:full?85:65)+specific+(full?10:0))}if(score)scores.set(name,(scores.get(name)||0)+score)}}return scores}
-function rankFoodTypes(results,visual=[]){const text=foodTextEvidence(results),scores=new Map();for(const [name,score] of text)scores.set(name,Math.min(135,score));for(const image of visual){for(const hit of image.slice(0,5)){const name=FOOD_TYPES.find(row=>row[1]===hit.label)?.[0];if(!name||name==='その他の食品'||!Number.isFinite(hit.score)||hit.score<.025)continue;const weight=hit.score*100;scores.set(name,Math.max(scores.get(name)||0,Math.min(135,text.get(name)||0)+weight))}}return [...scores].filter(([name,score])=>name!=='その他の食品'&&score>=5).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([value,score])=>({value,score}))}
-let foodClassifierPromise;
-function getFoodClassifier(){if(!foodClassifierPromise)foodClassifierPromise=(async()=>{const {pipeline,env}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js');env.allowLocalModels=false;env.backends.onnx.wasm.numThreads=1;return pipeline('zero-shot-image-classification','Xenova/clip-vit-base-patch32',{device:'wasm',dtype:'q8'})})().catch(e=>{foodClassifierPromise=null;throw e});return foodClassifierPromise}
-async function classifyFoodPhotos(images,token,textResults=[]){const classifier=await getFoodClassifier(),groups=Object.entries(FOOD_GROUP_PROMPTS),visual=[],evidence=foodTextEvidence(textResults);for(let i=0;i<images.length;i++){if(token!==scanToken)return visual;$('scanStatus').textContent=`食品の大分類を判定中… ${i+1}/${images.length} 枚`;const broad=await classifier(images[i],groups.map(g=>g[1]));const selected=broad.slice(0,3).map(hit=>({group:groups.find(g=>g[1]===hit.label)?.[0],score:hit.score})).filter(g=>g.group);for(const [name] of [...evidence].sort((a,b)=>b[1]-a[1]).slice(0,4)){const group=Object.keys(FOOD_GROUPS).find(g=>FOOD_GROUPS[g].has(name));if(group&&!selected.some(x=>x.group===group))selected.push({group,score:.2})}const hits=[];for(const {group,score} of selected){if(token!==scanToken)return visual;$('scanStatus').textContent=`${group}から食品を判定中… ${i+1}/${images.length} 枚`;const labels=FOOD_TYPES.filter(row=>FOOD_GROUPS[group].has(row[0])).map(row=>row[1]);const result=await classifier(images[i],labels);hits.push(...result.slice(0,5).map(hit=>({...hit,score:hit.score*Math.max(.35,Math.sqrt(score))})))}visual.push(hits.sort((a,b)=>b.score-a.score))}return visual}
-const MEMORY_KEY='tabemono-product-memory-v1';let currentCodes=[];let barcodeLoader;
-function validBarcode(code){const s=String(code).trim();if(!/^\d{8}$|^\d{12,14}$/.test(s))return false;let sum=0;for(let i=s.length-2,pos=0;i>=0;i--,pos++)sum+=Number(s[i])*(pos%2===0?3:1);return (10-sum%10)%10===Number(s.at(-1))}
-function extractBarcodes(text){return [...new Set((text.normalize('NFKC').match(/(?<!\d)\d(?:[ \t-]?\d){7,13}(?!\d)/g)||[]).map(x=>x.replace(/\D/g,'')).filter(c=>c.length>=12&&validBarcode(c)))]}
-function getBarcodeLibrary(){if(window.ZXing)return Promise.resolve(window.ZXing);if(!barcodeLoader)barcodeLoader=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';script.onload=()=>window.ZXing?resolve(window.ZXing):reject(Error('barcode library unavailable'));script.onerror=()=>{barcodeLoader=null;script.remove();reject(Error('barcode library unavailable'))};document.head.append(script)});return barcodeLoader}
-async function detectPhotoBarcode(data){const codes=[];try{if(window.BarcodeDetector){const bitmap=await createImageBitmap(await (await fetch(data)).blob());try{const detector=new BarcodeDetector({formats:['ean_13','ean_8','upc_a','itf']});for(const hit of await detector.detect(bitmap))if(validBarcode(hit.rawValue))codes.push(hit.rawValue)}finally{bitmap.close()}}}catch{}if(codes.length)return codes;try{const Z=await getBarcodeLibrary(),hints=new Map();hints.set(Z.DecodeHintType.POSSIBLE_FORMATS,[Z.BarcodeFormat.EAN_13,Z.BarcodeFormat.EAN_8,Z.BarcodeFormat.UPC_A,Z.BarcodeFormat.ITF]);hints.set(Z.DecodeHintType.TRY_HARDER,true);const reader=new Z.BrowserMultiFormatReader(hints);try{const img=new Image();img.src=data;await img.decode();const result=await reader.decodeFromImageElement(img);const code=result.getText();if(validBarcode(code))codes.push(code)}finally{reader.reset()}}catch{}return codes}
-function readMemory(){try{const rows=JSON.parse(localStorage.getItem(MEMORY_KEY)||'[]');return Array.isArray(rows)?rows:[]}catch{return []}}
-function barcodeKey(code){return String(code).padStart(14,'0')}
-async function imageFingerprint(data){try{const img=new Image();img.src=data;await img.decode();const c=document.createElement('canvas');c.width=17;c.height=16;const ctx=c.getContext('2d',{willReadFrequently:true});ctx.drawImage(img,0,0,17,16);const p=ctx.getImageData(0,0,17,16).data;const lum=i=>p[i]*.299+p[i+1]*.587+p[i+2]*.114;let bits='',color=[];for(let y=0;y<16;y++)for(let x=0;x<16;x++){const i=(y*17+x)*4;bits+=lum(i)>lum(i+4)?'1':'0';if(x%4===1&&y%4===1)color.push(Math.round(p[i]/32),Math.round(p[i+1]/32),Math.round(p[i+2]/32))}return {bits,color}}catch{return null}}
-function fingerprintDistance(a,b){if(!a||!b||a.bits.length!==b.bits.length||a.color.length!==b.color.length)return Infinity;let bits=0,col=0;for(let i=0;i<a.bits.length;i++)if(a.bits[i]!==b.bits[i])bits++;for(let i=0;i<a.color.length;i++)col+=Math.abs(a.color[i]-b.color[i]);return bits/a.bits.length+col/(a.color.length*8)}
-function learnedMatches(codes,fingerprints,rows=readMemory()){const keys=new Set(codes.map(barcodeKey)),matches=[];for(const row of rows){if(row.codes?.some(c=>keys.has(barcodeKey(c)))){matches.push({value:row.name,score:300,source:'過去の登録・バーコード一致'});continue}let closest=Infinity;for(const a of fingerprints)for(const b of row.fingerprints||[])closest=Math.min(closest,fingerprintDistance(a,b));if(closest<.07)matches.push({value:row.name,score:175-closest*500,source:'過去の登録・画像が近い'})}return matches}
-async function rememberFood(name,codes,images){const fingerprints=(await Promise.all(images.map(imageFingerprint))).filter(Boolean);if(!codes.length&&!fingerprints.length)return;const rows=readMemory().filter(r=>!(codes.length&&r.codes?.some(c=>codes.map(barcodeKey).includes(barcodeKey(c)))));rows.unshift({name,codes:[...new Set(codes)],fingerprints,at:Date.now()});try{localStorage.setItem(MEMORY_KEY,JSON.stringify(rows.slice(0,150)))}catch{}}
-const CATEGORY_TAGS=[['納豆',/natto|fermented-soybeans/],['豆腐',/tofu/],['牛乳',/cow-milk|milks$/],['ヨーグルト',/yogurt|yoghurt/],['チーズ',/cheeses/],['豆乳',/soy-milk|soy-drinks/],['食パン',/sandwich-breads|sliced-breads/],['パン',/breads/],['卵',/eggs$/],['ソーセージ',/sausages/],['ハム',/hams$/],['豚肉',/pork/],['牛肉',/beef/],['鶏肉',/chicken/],['麺類',/noodles|pastas/],['餃子',/dumplings|gyoza/],['かつお節',/katsuobushi|bonito[- ]flakes|dried[- ]bonito/],['だし',/dashi|soup-stock/],['煮干し',/dried-sardines|dried-anchovies/],['昆布',/kombu|kelp/],['わかめ',/wakame/],['海苔',/nori/],['魚',/fish$/],['ツナ缶',/canned-tuna/],['味噌',/miso/],['醤油',/soy-sauce/],['お菓子',/confectionery|biscuits|chocolates/]];
-function productFoodCandidates(product){const words=[product.generic_name_ja,product.product_name_ja,product.generic_name,product.product_name,product.categories,...(product.categories_tags||[]).map(tag=>tag.replace(/^[a-z]{2}:/i,'').replaceAll('-',' '))].filter(Boolean),text=rankFoodTypes(words),tags=(product.categories_tags||[]).join(' ').toLowerCase();const tagMatches=CATEGORY_TAGS.filter(([,re])=>re.test(tags)).map(([value])=>({value,score:155,source:'商品データベース'}));return [...text.map(c=>({...c,score:200+c.score/10,source:'商品データベース'})),...tagMatches]}
-function mergeFoodCandidates(...groups){const best=new Map();for(const group of groups)for(const c of group){const old=best.get(c.value);if(!old||c.score>old.score)best.set(c.value,c)}return [...best.values()].sort((a,b)=>b.score-a.score).slice(0,5)}
-async function lookupBarcode(code){const response=await fetch(`/api/product/${encodeURIComponent(code)}`,{signal:AbortSignal.timeout(13000)});if(!response.ok)throw Error('product lookup failed');const data=await response.json();return data.status===1&&data.product?data.product:null}
-function showCandidates(names){const box=$('ocrCandidates');box.replaceChildren();const group=el('div','candidate-group','食品名候補：');if(!names.length)group.append(el('span','','食品の種類を判定できませんでした。食品名を入力してください。'));for(const c of names){const b=el('button','',c.value);b.type='button';if(c.source)b.title=c.source;b.onclick=()=>{$('name').value=c.value;$('name').setCustomValidity('')};group.append(b)}box.append(group)}
-let ocrLoader;function loadOCR(){if(window.Tesseract)return Promise.resolve(window.Tesseract);if(!ocrLoader)ocrLoader=new Promise((resolve,reject)=>{const script=document.createElement('script');script.src='https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js';script.onload=()=>resolve(window.Tesseract);script.onerror=()=>{ocrLoader=null;script.remove();reject(new Error('OCRを読み込めません'))};document.head.append(script)});return ocrLoader}
-let barcodeRequest=0;
-async function searchBarcode(raw){const code=String(raw).normalize('NFKC').replace(/[\s-]/g,'');const request=++barcodeRequest,box=$('productMatch');$('ocrCandidates').replaceChildren();if(!validBarcode(code)){currentCodes=[];$('barcodeSearch').disabled=false;box.textContent='バーコード番号が正しくありません。もう一度確認してください。';return}$('barcodeNumber').value=code;currentCodes=[code];const learned=learnedMatches([code],[]);if(learned.length){showCandidates(mergeFoodCandidates(learned));box.textContent='過去に登録したバーコードと一致しました。';return}box.textContent='商品データベースを検索中…';$('barcodeSearch').disabled=true;try{const product=await lookupBarcode(code);if(request!==barcodeRequest)return;if(!product){box.textContent='商品データベースに登録されていません。食品名を入力して保存すると、次回このバーコードから候補を出せます。';return}const title=product.product_name_ja||product.product_name||product.generic_name_ja||product.generic_name||'登録商品';box.textContent=`一致した商品：${title}　出典：Open Food Facts`;const link=el('a','','商品情報');link.href=`https://world.openfoodfacts.org/product/${code}`;link.target='_blank';link.rel='noopener noreferrer';box.append(' ',link);const candidates=mergeFoodCandidates(productFoodCandidates(product));showCandidates(candidates)}catch{if(request===barcodeRequest)box.textContent='商品データベースに接続できませんでした。サーバーや通信を確認するか、食品名を手入力してください。'}finally{if(request===barcodeRequest)$('barcodeSearch').disabled=false}}
-function chooseBarcodes(codes){const unique=[...new Map(codes.map(c=>[barcodeKey(c),c])).values()];if(unique.length===1){searchBarcode(unique[0]);return}const box=$('productMatch');box.replaceChildren(el('span','','複数のバーコードを検出しました。登録する商品の番号を選択してください。'));for(const code of unique){const b=el('button','secondary',code);b.type='button';b.onclick=()=>searchBarcode(code);box.append(b)}}
-$('barcodeNumber').addEventListener('input',()=>{barcodeRequest++;currentCodes=[];$('barcodeSearch').disabled=false;$('productMatch').textContent='';$('ocrCandidates').replaceChildren()});$('barcodeSearch').onclick=()=>searchBarcode($('barcodeNumber').value);$('barcodeNumber').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();searchBarcode(e.target.value)}});
-$('barcodePhotos').onclick=async()=>{if(!photos.length){toast('バーコードが写った写真を追加してください');return}const request=++barcodeRequest,box=$('productMatch');$('barcodePhotos').disabled=true;box.textContent='追加した写真からバーコードを探しています…';const codes=[];try{for(const image of [...photos]){if(request!==barcodeRequest)return;codes.push(...await detectPhotoBarcode(image))}if(request!==barcodeRequest)return;if(codes.length)chooseBarcodes(codes);else box.textContent='バーコードを読み取れませんでした。専用カメラで撮影するか、番号を入力してください。'}finally{$('barcodePhotos').disabled=false}};
-$('foodForm').onsubmit=async e=>{e.preventDefault();const name=$('name').value.trim();if(!name){$('name').setCustomValidity('食品名を入力してください');$('name').reportValidity();return}const original=foods.find(f=>f.id===editing),savedImages=[...photos],savedCodes=[...currentCodes];const f={id:editing||crypto.randomUUID?.()||String(Date.now()),name,date:$('date').value,datePrecision:'day',type:$('type').value,location:$('location').value,quantity:Number($('quantity').value),memo:$('memo').value.trim(),photoKey:crypto.randomUUID?.()||String(Date.now())+Math.random(),thumbnail:await makeThumbnail(savedImages[0]),barcodes:savedCodes,created:original?.created||Date.now()};try{await photoStore('readwrite',f.photoKey,savedImages)}catch{toast('写真を保存できませんでした。端末の空き容量を確認してください。');return}const next=editing?foods.map(x=>x.id===editing?f:x):[...foods,f];if(persist(next)){rememberFood(name,savedCodes,savedImages).catch(()=>{});if(original?.photoKey)photoStore('readwrite',original.photoKey).catch(()=>{});$('editor').close();filter=status(f)==='expired'?'expired':'all';render();toast('保存しました');checkNotifications()}};$('name').oninput=()=>$('name').setCustomValidity('');$('close').onclick=()=>$('editor').close();$('editor').addEventListener('close',()=>{scanToken++;barcodeRequest++;$('barcodeSearch').disabled=false});$('add').onclick=()=>openEditor();$('sort').onchange=render;document.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{filter=b.dataset.filter;render();$('filters').scrollIntoView({behavior:'smooth',block:'nearest'})});
-function checkNotifications(){const upcoming=foods.filter(f=>status(f)==='soon');if(!upcoming.length)return;if('Notification'in window&&Notification.permission==='granted'){const key='tabemono-notified-'+localDate(new Date());const ids=upcoming.map(f=>f.id).sort().join(',');if(localStorage.getItem(key)!==ids){try{new Notification('賞味・消費期限が近い食品があります',{body:upcoming.map(f=>`${f.name}（${days(f.date)===0?'本日':`あと${days(f.date)}日`}）`).join('、')});localStorage.setItem(key,ids)}catch{toast(`期限まで3日以内の食品が${upcoming.length}件あります`)}}}}
-$('notify').onclick=async()=>{const upcoming=foods.filter(f=>status(f)==='soon');if('Notification'in window&&Notification.permission==='default'){try{await Notification.requestPermission()}catch{}}checkNotifications();toast(upcoming.length?`期限まで3日以内の食品が${upcoming.length}件あります`:'期限間近の食品はありません');filter='soon';render()};render();checkNotifications();setInterval(()=>{render();checkNotifications()},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden){render();checkNotifications()}});
+$('foodForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $('name').value.trim();
+  if (!name) {
+    $('name').setCustomValidity('食品名を入力してください');
+    $('name').reportValidity();
+    return;
+  }
+  const original = foods.find((f) => f.id === editing),
+    savedImages = [...photos],
+    savedCodes = [...currentCodes];
+  const f = {
+    id: editing || crypto.randomUUID?.() || String(Date.now()),
+    name,
+    date: $('date').value,
+    datePrecision: 'day',
+    type: $('type').value,
+    location: $('location').value,
+    quantity: Number($('quantity').value),
+    memo: $('memo').value.trim(),
+    photoKey: crypto.randomUUID?.() || String(Date.now()) + Math.random(),
+    thumbnail: await makeThumbnail(savedImages[0]),
+    barcodes: savedCodes,
+    created: original?.created || Date.now(),
+  };
+  try {
+    await photoStore('readwrite', f.photoKey, savedImages);
+  } catch {
+    toast('写真を保存できませんでした。端末の空き容量を確認してください。');
+    return;
+  }
+  const next = editing ? foods.map((x) => (x.id === editing ? f : x)) : [...foods, f];
+  if (persist(next)) {
+    rememberFood(name, savedCodes);
+    if (original?.photoKey) photoStore('readwrite', original.photoKey).catch(() => {});
+    $('editor').close();
+    filter = status(f) === 'expired' ? 'expired' : 'all';
+    render();
+    toast('保存しました');
+    checkNotifications();
+  }
+};
+$('name').oninput = () => $('name').setCustomValidity('');
+$('close').onclick = () => $('editor').close();
+$('editor').addEventListener('close', () => {
+  scanToken++;
+  barcodeRequest++;
+  $('barcodeSearch').disabled = false;
+});
+$('add').onclick = () => openEditor();
+$('sort').onchange = render;
+document.querySelectorAll('[data-filter]').forEach(
+  (b) =>
+    (b.onclick = () => {
+      filter = b.dataset.filter;
+      render();
+      $('filters').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }),
+);
+// --- 期限通知 ---
+function checkNotifications() {
+  const upcoming = foods.filter((f) => status(f) === 'soon');
+  if (!upcoming.length) return;
+  if ('Notification' in window && Notification.permission === 'granted') {
+    const key = 'tabemono-notified-' + localDate(new Date());
+    const ids = upcoming
+      .map((f) => f.id)
+      .sort()
+      .join(',');
+    if (localStorage.getItem(key) !== ids) {
+      try {
+        new Notification('賞味・消費期限が近い食品があります', {
+          body: upcoming
+            .map((f) => `${f.name}（${days(f.date) === 0 ? '本日' : `あと${days(f.date)}日`}）`)
+            .join('、'),
+        });
+        localStorage.setItem(key, ids);
+      } catch {
+        toast(`期限まで3日以内の食品が${upcoming.length}件あります`);
+      }
+    }
+  }
+}
+$('notify').onclick = async () => {
+  const upcoming = foods.filter((f) => status(f) === 'soon');
+  if ('Notification' in window && Notification.permission === 'default') {
+    try {
+      await Notification.requestPermission();
+    } catch {}
+  }
+  checkNotifications();
+  toast(
+    upcoming.length
+      ? `期限まで3日以内の食品が${upcoming.length}件あります`
+      : '期限間近の食品はありません',
+  );
+  filter = 'soon';
+  render();
+};
+render();
+checkNotifications();
+setInterval(() => {
+  render();
+  checkNotifications();
+}, 60000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    render();
+    checkNotifications();
+  }
+});
