@@ -658,6 +658,32 @@ select:focus-visible {
 .camera-frame[data-mode='date'] {
   aspect-ratio: 3/1;
 }
+.camera-frame[data-mode='date'] #cameraVideo {
+  transform: scale(var(--date-zoom, 1));
+  transform-origin: center;
+}
+.date-zoom-controls {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.date-zoom-controls[hidden] {
+  display: none;
+}
+.date-zoom-controls button {
+  min-width: 48px;
+  padding: 8px 12px;
+  border: 1px solid #d2e1d1;
+  border-radius: 20px;
+  background: #eff5ee;
+  color: #347252;
+  font-weight: 700;
+}
+.date-zoom-controls button[aria-pressed='true'] {
+  background: #347252;
+  color: #fff;
+}
 
 /* Quantity stepper */
 .quantity-stepper {
