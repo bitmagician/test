@@ -340,13 +340,36 @@ $('photoFiles').onchange = async (event) => {
 let cameraStream = null,
   cameraSide = null,
   cameraRequest = 0,
-  autoScanController = null;
+  autoScanController = null,
+  diagnosticFrameUrl = null;
+function clearDateDiagnostics() {
+  if (diagnosticFrameUrl) URL.revokeObjectURL(diagnosticFrameUrl);
+  diagnosticFrameUrl = null;
+  const preview = $('dateScanPreview');
+  preview.hidden = true;
+  preview.removeAttribute('src');
+  $('dateScanTiming').textContent = '';
+  $('dateScanText').textContent = '';
+  $('dateScanDiagnostics').hidden = true;
+  $('dateScanDiagnostics').open = false;
+}
+function showDateDiagnosticFrame(data, attempt) {
+  $('dateScanTiming').textContent = `試行 ${attempt}：画像を送信中…`;
+  if (!$('dateScanDiagnostics').open) return;
+  if (diagnosticFrameUrl) URL.revokeObjectURL(diagnosticFrameUrl);
+  diagnosticFrameUrl =
+    typeof Blob !== 'undefined' && data instanceof Blob ? URL.createObjectURL(data) : null;
+  const preview = $('dateScanPreview');
+  preview.src = diagnosticFrameUrl || data;
+  preview.hidden = false;
+}
 function stopAutoScan() {
   autoScanController?.abort();
   autoScanController = null;
 }
 function stopCamera() {
   stopAutoScan();
+  clearDateDiagnostics();
   cameraRequest++;
   if (cameraStream) cameraStream.getTracks().forEach((t) => t.stop());
   cameraStream = null;
@@ -365,6 +388,7 @@ async function startCamera(side) {
   const dialog = $('cameraDialog'),
     video = $('cameraVideo');
   $('cameraFrame').dataset.mode = side;
+  $('dateScanDiagnostics').hidden = side !== 'date';
   $('cameraTitle').textContent =
     side === 'barcode' ? 'バーコード読み取り' : side === 'date' ? '期限日読み取り' : 'カメラ撮影';
   $('cameraStatus').textContent = 'カメラを準備しています…';
@@ -436,6 +460,9 @@ function captureGuidedFrame(video, frame) {
 }
 function captureGuidedBlob(video, frame) {
   const canvas = drawGuidedFrame(video, frame);
+  return encodeCameraCanvas(canvas);
+}
+function encodeCameraCanvas(canvas) {
   if (!canvas.toBlob) return Promise.resolve(canvas.toDataURL('image/jpeg', 0.96));
   return new Promise((resolve, reject) => {
     canvas.toBlob(
@@ -444,6 +471,54 @@ function captureGuidedBlob(video, frame) {
       0.96,
     );
   });
+}
+// Relative sharpness of the central part of a small preview. Only used to select a full-resolution frame.
+function focusScore(pixels, width, height) {
+  const gray = (index) =>
+    pixels[index * 4] * 0.299 + pixels[index * 4 + 1] * 0.587 + pixels[index * 4 + 2] * 0.114;
+  let sum = 0,
+    count = 0;
+  const left = Math.max(1, Math.floor(width * 0.15)),
+    right = Math.min(width - 1, Math.ceil(width * 0.85));
+  const top = Math.max(1, Math.floor(height * 0.15)),
+    bottom = Math.min(height - 1, Math.ceil(height * 0.85));
+  for (let y = top; y < bottom; y += 2) {
+    for (let x = left; x < right; x += 2) {
+      const i = y * width + x;
+      const laplacian = 4 * gray(i) - gray(i - 1) - gray(i + 1) - gray(i - width) - gray(i + width);
+      sum += laplacian * laplacian;
+      count++;
+    }
+  }
+  return count ? sum / count : 0;
+}
+async function captureSharpDateFrame(video, frame) {
+  let bestCanvas,
+    bestScore = -1;
+  const preview = document.createElement('canvas');
+  const ratio = frame.clientWidth / frame.clientHeight;
+  preview.width = 480;
+  preview.height = Math.max(1, Math.round(preview.width / ratio));
+  const ctx = preview.getContext('2d', { willReadFrequently: true });
+  try {
+    for (let sample = 0; sample < 3; sample++) {
+      if (sample) await new Promise((resolve) => setTimeout(resolve, 65));
+      const [x, y, w, h] = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
+      ctx.drawImage(video, x, y, w, h, 0, 0, preview.width, preview.height);
+      const score = focusScore(
+        ctx.getImageData(0, 0, preview.width, preview.height).data,
+        preview.width,
+        preview.height,
+      );
+      if (score > bestScore) {
+        bestScore = score;
+        bestCanvas = drawGuidedFrame(video, frame);
+      }
+    }
+  } catch {
+    // A browser that does not support preview sampling still uses the ordinary full-quality capture.
+  }
+  return encodeCameraCanvas(bestCanvas || drawGuidedFrame(video, frame));
 }
 // Send exactly the captured JPEG bytes. Base64 JSON was about 33% larger over ngrok.
 async function requestLocalOcr(kind, data, timeout, cancelSignal, fast = false) {
@@ -537,11 +612,13 @@ function startAutoScan(mode, request) {
     request === cameraRequest && !controller.signal.aborted && $('cameraDialog').open;
   const capture = () =>
     mode === 'date'
-      ? captureGuidedBlob($('cameraVideo'), $('cameraFrame'))
+      ? captureSharpDateFrame($('cameraVideo'), $('cameraFrame'))
       : captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
   let attempts = 0;
   const recognize = async (data) => {
     const fast = mode === 'date' && ++attempts % 3 !== 0;
+    if (mode === 'date') showDateDiagnosticFrame(data, attempts);
+    const started = performance.now();
     const response = await requestLocalOcr(
       mode === 'barcode' ? 'barcode' : 'date',
       data,
@@ -549,13 +626,22 @@ function startAutoScan(mode, request) {
       controller.signal,
       fast,
     );
-    if (!response.ok || !active()) return null;
+    if (!active()) return null;
+    if (!response.ok) {
+      if (mode === 'date')
+        $('dateScanTiming').textContent = `試行 ${attempts}：サーバー応答 ${response.status}`;
+      return null;
+    }
     const output = await response.json();
     if (mode === 'barcode') {
       const codes = [...new Set((output.codes || []).filter(validBarcode))];
       return codes.length ? { key: codes.sort().join(','), codes } : null;
     }
     const lines = output.lines || [];
+    $('dateScanTiming').textContent =
+      `試行 ${attempts}：通信込み ${((performance.now() - started) / 1000).toFixed(2)}秒・PC処理 ${(Number(output.elapsedMs || 0) / 1000).toFixed(2)}秒`;
+    $('dateScanText').textContent =
+      lines.map((line) => line.text).join('\n') || '文字を検出できませんでした';
     const candidate = choosePaddleDeadline(lines);
     if (!candidate) {
       $('cameraStatus').textContent = '枠内から期限日を探しています。ピントを合わせてください。';

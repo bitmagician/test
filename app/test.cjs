@@ -542,3 +542,12 @@ console.log('10 date-pattern tests passed');
   console.error(error);
   process.exitCode = 1;
 });
+const focus = run('focusScore');
+const flat = new Uint8ClampedArray(16 * 16 * 4).fill(150),
+  sharp = new Uint8ClampedArray(16 * 16 * 4);
+for (let y = 0; y < 16; y++)
+  for (let x = 0; x < 16; x++)
+    for (let c = 0; c < 4; c++) sharp[(y * 16 + x) * 4 + c] = x % 2 ? 0 : 255;
+assert.equal(focus(flat, 16, 16), 0);
+assert.ok(focus(sharp, 16, 16) > focus(flat, 16, 16));
+console.log('2 camera focus tests passed');
