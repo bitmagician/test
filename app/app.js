@@ -340,45 +340,7 @@ $('photoFiles').onchange = async (event) => {
 let cameraStream = null,
   cameraSide = null,
   cameraRequest = 0,
-  autoScanController = null,
-  dateZoom = 1,
-  nativeZoomBase = 1,
-  zoomRevision = 0,
-  manualDateZoom = false,
-  zoomChanging = false;
-function nextDateZoom(current) {
-  return [1.5, 2, 3].find((value) => value > current) || current;
-}
-async function setDateZoom(value, manual = false) {
-  if (cameraSide !== 'date' || zoomChanging) return;
-  const request = cameraRequest;
-  const track = cameraStream?.getVideoTracks()[0];
-  if (!track) return;
-  zoomChanging = true;
-  zoomRevision++;
-  if (manual) manualDateZoom = true;
-  dateZoom = value;
-  let nativeRatio = 1;
-  try {
-    const range = track.getCapabilities?.().zoom;
-    if (range && Number.isFinite(range.min) && Number.isFinite(range.max)) {
-      const target = Math.max(range.min, Math.min(range.max, nativeZoomBase * value));
-      await track.applyConstraints({ ...track.getConstraints(), advanced: [{ zoom: target }] });
-      nativeRatio = (track.getSettings().zoom || nativeZoomBase) / nativeZoomBase;
-    }
-  } catch {
-    nativeRatio = (track.getSettings?.().zoom || nativeZoomBase) / nativeZoomBase;
-  }
-  if (request !== cameraRequest || cameraSide !== 'date') return;
-  const digital = Math.max(1, value / Math.max(1, nativeRatio));
-  const frame = $('cameraFrame');
-  frame.dataset.zoom = String(digital);
-  frame.style.setProperty('--date-zoom', String(digital));
-  document.querySelectorAll('[data-date-zoom]').forEach((button) => {
-    button.setAttribute('aria-pressed', Number(button.dataset.dateZoom) === value);
-  });
-  zoomChanging = false;
-}
+  autoScanController = null;
 function stopAutoScan() {
   autoScanController?.abort();
   autoScanController = null;
@@ -389,14 +351,6 @@ function stopCamera() {
   if (cameraStream) cameraStream.getTracks().forEach((t) => t.stop());
   cameraStream = null;
   cameraSide = null;
-  dateZoom = 1;
-  nativeZoomBase = 1;
-  manualDateZoom = false;
-  zoomChanging = false;
-  zoomRevision++;
-  $('cameraFrame').dataset.zoom = '1';
-  $('cameraFrame').style.setProperty('--date-zoom', '1');
-  $('dateZoomControls').hidden = true;
   $('cameraVideo').srcObject = null;
   $('cameraCapture').disabled = true;
 }
@@ -435,17 +389,11 @@ async function startCamera(side) {
     video.srcObject = stream;
     await video.play();
     if (request !== cameraRequest) return;
-    if (side === 'date') {
-      nativeZoomBase = Number(stream.getVideoTracks()[0]?.getSettings?.().zoom) || 1;
-      $('dateZoomControls').hidden = false;
-      await setDateZoom(1.5);
-      if (request !== cameraRequest) return;
-    }
     $('cameraStatus').textContent =
       side === 'barcode'
         ? 'バーコードを枠に合わせると自動で読み取ります。'
         : side === 'date'
-          ? '期限日を枠の中央に合わせてください。自動で拡大して読み取ります。'
+          ? '期限日が枠内にあれば、位置を探して自動で読み取ります。'
           : 'この映像の向きのまま撮影します。';
     $('cameraCapture').disabled = false;
     if (side !== 'photos') startAutoScan(side, request);
@@ -466,21 +414,15 @@ function captureVideoFrame(video) {
   canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
   return canvas.toDataURL('image/jpeg', 0.94);
 }
-function cropFrameBounds(width, height, ratio, zoom = 1) {
+function cropFrameBounds(width, height, ratio) {
   if (!width || !height || !ratio) throw Error('Invalid camera frame');
-  const factor = Math.max(1, Number(zoom) || 1);
-  const w = Math.min(width, height * ratio) / factor,
-    h = Math.min(height, width / ratio) / factor;
+  const w = Math.min(width, height * ratio),
+    h = Math.min(height, width / ratio);
   return [(width - w) / 2, (height - h) / 2, w, h];
 }
 function captureGuidedFrame(video, frame) {
   const ratio = frame.clientWidth / frame.clientHeight;
-  const [x, y, w, h] = cropFrameBounds(
-    video.videoWidth,
-    video.videoHeight,
-    ratio,
-    frame.dataset?.zoom,
-  );
+  const [x, y, w, h] = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
   const scale = Math.min(1, 2600 / Math.max(w, h)),
     canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(w * scale));
@@ -561,13 +503,7 @@ function startAutoScan(mode, request) {
   autoScanController = controller;
   const active = () =>
     request === cameraRequest && !controller.signal.aborted && $('cameraDialog').open;
-  let failedFrames = 0,
-    capturedRevision = zoomRevision;
-  const capture = () => {
-    if (zoomChanging) throw Error('Zoom changing');
-    capturedRevision = zoomRevision;
-    return captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
-  };
+  const capture = () => captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
   const recognize = async (data) => {
     const response = await requestLocalOcr(
       mode === 'barcode' ? 'barcode' : 'date',
@@ -575,7 +511,7 @@ function startAutoScan(mode, request) {
       6500,
       controller.signal,
     );
-    if (!response.ok || !active() || capturedRevision !== zoomRevision) return null;
+    if (!response.ok || !active()) return null;
     const output = await response.json();
     if (mode === 'barcode') {
       const codes = [...new Set((output.codes || []).filter(validBarcode))];
@@ -584,15 +520,9 @@ function startAutoScan(mode, request) {
     const lines = output.lines || [];
     const candidate = choosePaddleDeadline(lines);
     if (!candidate) {
-      failedFrames++;
-      if (!manualDateZoom && failedFrames >= 2 && nextDateZoom(dateZoom) > dateZoom) {
-        failedFrames = 0;
-        await setDateZoom(nextDateZoom(dateZoom));
-      }
-      if (active()) $('cameraStatus').textContent = '枠の中心に期限日を合わせてください。';
+      $('cameraStatus').textContent = '枠内から期限日を探しています。ピントを合わせてください。';
       return null;
     }
-    failedFrames = 0;
     const strong = candidate.precision === 'day' && candidate.confidence >= 0.95;
     if (!strong)
       $('cameraStatus').textContent = '日付を検出しました。もう一度読み取りを確認しています…';
@@ -679,9 +609,6 @@ async function readDatePhoto(data) {
 $('addCamera').onclick = () => startCamera('photos');
 $('barcodeCamera').onclick = () => startCamera('barcode');
 $('dateCamera').onclick = () => startCamera('date');
-document.querySelectorAll('[data-date-zoom]').forEach((button) => {
-  button.onclick = () => setDateZoom(Number(button.dataset.dateZoom), true);
-});
 $('cameraCapture').onclick = async () => {
   if (!cameraSide) return;
   stopAutoScan();
