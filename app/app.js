@@ -508,7 +508,7 @@ function startAutoScan(mode, request) {
     const response = await requestLocalOcr(
       mode === 'barcode' ? 'barcode' : 'date',
       data,
-      6500,
+      mode === 'date' ? 12000 : 6500,
       controller.signal,
     );
     if (!response.ok || !active()) return null;

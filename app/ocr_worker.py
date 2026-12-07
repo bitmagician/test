@@ -13,7 +13,8 @@ import cv2
 import numpy as np
 from rapidocr import RapidOCR
 
-engine = RapidOCR()
+# Keep the camera's up-to-2600-pixel capture intact instead of silently reducing it to 2000 pixels.
+engine = RapidOCR(params={'Global.max_side_len': 2600})
 # Initialize the recognizer in the background worker before the first camera request.
 try:
     warmup = np.full((64, 320, 3), 255, dtype=np.uint8)
@@ -107,21 +108,57 @@ def refine_distant_regions(image, output):
                 lines[index] = refined
     return lines
 
+def centered_text_views(image):
+    """Try a wide central strip and a tighter one without changing the camera preview."""
+    height, width = image.shape[:2]
+    for width_ratio, height_ratio in ((.80, .55), (.55, .36)):
+        crop_w, crop_h = max(1, round(width * width_ratio)), max(1, round(height * height_ratio))
+        left, top = (width - crop_w) // 2, (height - crop_h) // 2
+        yield image[top:top + crop_h, left:left + crop_w]
+
+def date_consensus(views, minimum=0.80):
+    """Accept only one valid date independently visible in both cropped views."""
+    if len(views) < 2:
+        return None
+    candidates = []
+    for lines in views:
+        matches = [(line, date_keys(line['text'])) for line in lines if line['confidence'] >= minimum]
+        keys = set().union(*(values for _, values in matches))
+        if len(keys) != 1:
+            return None
+        candidates.append((keys, max((line for line, values in matches if values == keys), key=lambda line: line['confidence'])))
+    if any(keys != candidates[0][0] for keys, _ in candidates[1:]):
+        return None
+    return max((line for _, line in candidates), key=lambda line: line['confidence'])
+
 def recognize(image):
     # The camera guide frames a single horizontal line. The recognizer alone is considerably faster.
     first = result_lines(engine(image, use_det=False, use_cls=False, use_rec=True))
     if has_date(first, 0.90):
         return first
+    # A distant date can be too small for the recognizer when the entire wide frame is resized.
+    # Read two smaller central views directly before the slower full text detector.
+    views = list(centered_text_views(image))
+    central_reads = [result_lines(engine(view, use_det=False, use_cls=False, use_rec=True)) for view in views]
+    verified = date_consensus(central_reads)
+    if verified:
+        return [verified]
     # Detection isolates text from the rest of the package when the frame contains multiple lines.
     detection = engine(image, use_det=True, use_cls=False, use_rec=True, box_thresh=.30, unclip_ratio=1.8)
     detected = refine_distant_regions(image, detection)
     if has_date(detected):
         return detected + first
+    # If the full-frame detector missed small print, run it on the smaller central strip.
+    # This gives the detector more pixels per character without reducing the captured resolution.
+    central_detection = engine(views[0], use_det=True, use_cls=False, use_rec=True, box_thresh=.30, unclip_ratio=1.8)
+    central_detected = refine_distant_regions(views[0], central_detection)
+    if has_date(central_detected):
+        return central_detected + detected + first
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
     enhanced = cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR)
     corrected = result_lines(engine(enhanced, use_det=False, use_cls=False, use_rec=True))
-    return detected + first + corrected
+    return central_detected + detected + first + corrected + [line for lines in central_reads for line in lines]
 
 def process(job):
     raw = base64.b64decode(job['image'], validate=True)
