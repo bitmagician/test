@@ -460,10 +460,19 @@ async function requestLocalOcr(kind, data, timeout, cancelSignal) {
   }
   return response;
 }
-// Scan only one frame at a time, with a short pause between frames. Dates need two matching reads.
-async function scanLiveFrames({ active, capture, recognize, accept, pause, required = 1 }) {
+// Scan one frame at a time. A strong date is accepted immediately; uncertain dates need agreement.
+async function scanLiveFrames({
+  active,
+  capture,
+  recognize,
+  accept,
+  pause,
+  required = 1,
+  maxMisses = 0,
+}) {
   let previous = null,
-    matches = 0;
+    matches = 0,
+    misses = 0;
   while (active()) {
     let result = null;
     try {
@@ -476,11 +485,12 @@ async function scanLiveFrames({ active, capture, recognize, accept, pause, requi
       if (result.key === previous?.key) matches++;
       else matches = 1;
       previous = result;
-      if (matches >= required) {
+      misses = 0;
+      if (result.strong || matches >= required) {
         accept(result);
         return;
       }
-    } else {
+    } else if (++misses > maxMisses) {
       previous = null;
       matches = 0;
     }
@@ -509,8 +519,14 @@ function startAutoScan(mode, request) {
     }
     const lines = output.lines || [];
     const candidate = choosePaddleDeadline(lines);
-    if (!candidate) return null;
-    return { key: candidate.value, candidate, texts: lines.map((line) => line.text) };
+    if (!candidate) {
+      $('cameraStatus').textContent = '期限日の数字を枠に合わせて、ピントを合わせてください。';
+      return null;
+    }
+    const strong = candidate.precision === 'day' && candidate.confidence >= 0.95;
+    if (!strong)
+      $('cameraStatus').textContent = '日付を検出しました。もう一度読み取りを確認しています…';
+    return { key: candidate.value, candidate, strong, texts: lines.map((line) => line.text) };
   };
   const accept = (result) => {
     if (!active()) return;
@@ -535,6 +551,7 @@ function startAutoScan(mode, request) {
         accept,
         pause,
         required: mode === 'date' ? 2 : 1,
+        maxMisses: mode === 'date' ? 1 : 0,
       });
   }, 350);
 }
@@ -644,11 +661,22 @@ $('cameraDialog').addEventListener('close', () => {
 });
 window.addEventListener('pagehide', closeCamera);
 // --- 期限印字のOCR解析 ---
+function normalizeDateText(text) {
+  return (
+    text
+      .normalize('NFKC')
+      .replace(/賞\s*味\s*期\s*限/g, '賞味期限')
+      .replace(/消\s*費\s*期\s*限/g, '消費期限')
+      // OCR sometimes renders a printed dot as a different punctuation mark.
+      .replace(/(?<=\d)\s*[。・·:‐‑–—−]\s*(?=\d)/g, '.')
+      // Explicit three-part, space-separated date patterns, e.g. 2027 6 14.
+      .replace(/(?<![\d.\/-])(20\d{2}|\d{2})[ \t]+(\d{1,2})[ \t]+(\d{1,2})(?!\d)/g, '$1.$2.$3')
+      .replace(/(?<!\d)(20\d{2})[ \t]+(\d{4})(?!\d)/g, '$1$2')
+      .replace(/(?<!\d)(20\d{2})[ \t]+(0?[1-9]|1[0-2])(?![\d.\/-])/g, '$1.$2')
+  );
+}
 function dateCandidates(text) {
-  const t = text
-    .normalize('NFKC')
-    .replace(/賞\s*味\s*期\s*限/g, '賞味期限')
-    .replace(/消\s*費\s*期\s*限/g, '消費期限');
+  const t = normalizeDateText(text);
   const found = [],
     occupied = [];
   const labelFor = (index, length) => {
@@ -730,20 +758,50 @@ function numericDateCandidate(text) {
 }
 // PaddleOCR detects date text and lot codes separately; only accept an unambiguous valid date.
 function choosePaddleDeadline(lines) {
-  const text = lines
-    .filter((line) => typeof line.text === 'string' && line.confidence >= 0.55)
-    .map((line) => line.text)
-    .join('\n');
+  const reliable = lines.filter((line) => typeof line.text === 'string' && line.confidence >= 0.55);
+  const text = reliable.map((line) => line.text).join('\n');
   const explicit = dateCandidates(text).filter((c) => c.score >= 100);
   const explicitDates = new Map(explicit.map((c) => [c.value, c]));
-  if (explicitDates.size === 1) return [...explicitDates.values()][0];
+  const confidenceFor = (date) =>
+    Math.max(
+      0,
+      ...reliable
+        .filter((line) => dateCandidates(line.text).some((c) => c.value === date.value))
+        .map((line) => line.confidence),
+    );
+  if (explicitDates.size === 1) {
+    const candidate = [...explicitDates.values()][0];
+    return { ...candidate, confidence: confidenceFor(candidate) };
+  }
   if (explicitDates.size > 1) return null;
   const found = new Map();
   for (const line of lines) {
-    if (typeof line.text !== 'string' || line.confidence < 0.8) continue;
-    for (const date of dateCandidates(line.text)) found.set(date.value, date);
+    if (typeof line.text !== 'string' || line.confidence < 0.7) continue;
+    for (const date of dateCandidates(line.text)) {
+      const existing = found.get(date.value);
+      if (!existing || existing.confidence < line.confidence)
+        found.set(date.value, { ...date, confidence: line.confidence });
+    }
   }
   if (found.size === 1) return [...found.values()][0];
+  // A partial YYYY/MM result can be the same date with its day obscured.
+  const fullDates = [...found.values()].filter((candidate) => candidate.precision === 'day');
+  if (
+    fullDates.length === 1 &&
+    fullDates[0].confidence >= 0.9 &&
+    [...found.values()].every(
+      (candidate) =>
+        candidate.precision === 'day' || fullDates[0].value.startsWith(candidate.value + '-'),
+    )
+  ) {
+    return fullDates[0];
+  }
+  // Detection may split a single printed date across adjacent text boxes.
+  if (!found.size && reliable.length >= 2 && reliable.every((line) => line.confidence >= 0.7)) {
+    const joined = dateCandidates(reliable.map((line) => line.text).join(' '));
+    if (joined.length === 1)
+      return { ...joined[0], confidence: Math.min(...reliable.map((line) => line.confidence)) };
+  }
   return null;
 }
 function chooseDeadline(results) {

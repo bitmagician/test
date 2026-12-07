@@ -6,7 +6,7 @@ const ctx = vm.createContext({});
 const start = js.indexOf('const localDate ='),
   end = js.indexOf('function persist');
 vm.runInContext(js.slice(start, end), ctx);
-const start2 = js.indexOf('function dateCandidates'),
+const start2 = js.indexOf('function normalizeDateText'),
   end2 = js.indexOf('let ocrLoader');
 vm.runInContext(js.slice(start2, end2), ctx);
 vm.runInContext(
@@ -442,6 +442,63 @@ console.log('4 PaddleOCR result tests passed');
   });
   assert.equal(accepted, null);
   console.log('6 live automatic scan tests passed');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+assert.equal(run("extractDate('2027 6 14')"), '2027-06-14');
+assert.equal(run("extractDate('27:06:14')"), '2027-06-14');
+assert.equal(run("extractDate('2027 0614')"), '2027-06-14');
+assert.equal(run("extractDate('2027 06')"), '2027-06');
+assert.equal(run("extractDate('2027・6・14')"), '2027-06-14');
+assert.equal(run("extractDate('2027 2 30')"), '');
+assert.equal(
+  run("choosePaddleDeadline([{text:'2027',confidence:.95},{text:'6 14',confidence:.94}]).value"),
+  '2027-06-14',
+);
+assert.equal(
+  run(
+    "choosePaddleDeadline([{text:'2027.06',confidence:.93},{text:'2027.06.14',confidence:.95}]).value",
+  ),
+  '2027-06-14',
+);
+assert.equal(run("choosePaddleDeadline([{text:'2027.06.14',confidence:.96}]).confidence"), 0.96);
+assert.equal(run("choosePaddleDeadline([{text:'2027.06.14',confidence:.73}]).value"), '2027-06-14');
+console.log('10 date-pattern tests passed');
+(async () => {
+  const scan = run('scanLiveFrames');
+  let accepted = null,
+    captures = 0;
+  await scan({
+    active: () => true,
+    capture: () => ++captures,
+    recognize: async () => ({ key: '2027-06-14', strong: true }),
+    accept: (r) => {
+      accepted = r;
+    },
+    pause: async () => {},
+    required: 2,
+    maxMisses: 1,
+  });
+  assert.equal(captures, 1);
+  assert.equal(accepted.key, '2027-06-14');
+  let results = [{ key: '2027-06-14' }, null, { key: '2027-06-14' }];
+  accepted = null;
+  captures = 0;
+  await scan({
+    active: () => true,
+    capture: () => ++captures,
+    recognize: async () => results.shift(),
+    accept: (r) => {
+      accepted = r;
+    },
+    pause: async () => {},
+    required: 2,
+    maxMisses: 1,
+  });
+  assert.equal(captures, 3);
+  assert.equal(accepted.key, '2027-06-14');
+  console.log('4 rapid and tolerant automatic confirmation tests passed');
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

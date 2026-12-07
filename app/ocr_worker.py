@@ -6,6 +6,7 @@ import sys
 import time
 import unicodedata
 import re
+from datetime import date
 
 os.environ.setdefault('OMP_NUM_THREADS', '2')
 import cv2
@@ -26,14 +27,37 @@ try:
     import zxingcpp
 except ImportError:
     pass
-DATE_PATTERN = re.compile(r'(?<!\d)(?:20\d{2}|\d{2})\s*[.\-/年]\s*\d{1,2}(?:\s*[.\-/月]\s*\d{1,2})?(?!\d)|(?<!\d)20\d{4}(?:\d{2})?(?!\d)')
+DAY_PATTERN = re.compile(r'(?<!\d)(20\d{2}|\d{2})\s*[.\-/年]\s*(\d{1,2})\s*[.\-/月]\s*(\d{1,2})(?!\d)|(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)')
+MONTH_PATTERN = re.compile(r'(?<![\d.\-/])(20\d{2}|\d{2})\s*[.\-/年]\s*(\d{1,2})(?!\d)(?!\s*[.\-/]\s*\d)|(?<!\d)(20\d{2})(\d{2})(?!\d)')
 
 def result_lines(output):
     return [{'text': str(text), 'confidence': float(score)}
             for text, score in zip(output.txts or (), output.scores or ())]
 
 def has_date(lines, confidence=0.88):
-    return any(line['confidence'] >= confidence and DATE_PATTERN.search(unicodedata.normalize('NFKC', line['text'])) for line in lines)
+    return any(line['confidence'] >= confidence and valid_date_pattern(line['text']) for line in lines)
+
+def valid_date_pattern(text):
+    text = unicodedata.normalize('NFKC', text)
+    text = re.sub(r'(?<=\d)\s*[。・·:‐‑–—−]\s*(?=\d)', '.', text)
+    text = re.sub(r'(?<![\d.\-/])(20\d{2}|\d{2})[ \t]+(\d{1,2})[ \t]+(\d{1,2})(?!\d)', r'\1.\2.\3', text)
+    text = re.sub(r'(?<!\d)(20\d{2})[ \t]+(\d{4})(?!\d)', r'\1\2', text)
+    text = re.sub(r'(?<!\d)(20\d{2})[ \t]+(0?[1-9]|1[0-2])(?![\d.\-/])', r'\1.\2', text)
+    matches = list(DAY_PATTERN.finditer(text))
+    if matches:
+        for match in matches:
+            year, month, day = match.groups()[:3] if match.group(1) else match.groups()[3:]
+            try:
+                date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
+                return True
+            except ValueError:
+                continue
+        return False
+    for match in MONTH_PATTERN.finditer(text):
+        year, month = match.groups()[:2] if match.group(1) else match.groups()[2:]
+        if 1 <= int(month) <= 12:
+            return True
+    return False
 
 def recognize(image):
     # The camera guide frames a single horizontal line. The recognizer alone is considerably faster.
