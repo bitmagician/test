@@ -198,3 +198,25 @@ assert.equal(quantityFields.quantityMinus.disabled, false);
 run('setQuantity(999)');
 assert.equal(quantityFields.quantityPlus.disabled, true);
 console.log('7 quantity stepper tests passed');
+// Numeric recognition rejects extra numbers and invalid dates rather than guessing.
+assert.equal(run("numericDateCandidate('２０２７ . ０３ . １５').value"),'2027-03-15');
+assert.equal(run("numericDateCandidate('2027.03').value"),'2027-03');
+assert.equal(run("numericDateCandidate('2027.02.30')"),null);
+assert.equal(run("numericDateCandidate('2027.03.15 1234')"),null);
+assert.equal(run("numericDateCandidate('2027.03.15\\n2027.03.20')"),null);
+assert.equal(run("chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:80},{kind:'numeric',text:'2027.03.20',confidence:80}])"),null);
+assert.equal(run("chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:85},{kind:'label',text:'製造日 2027.03.15',confidence:90}])"),null);
+assert.equal(run("chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:85},{kind:'label',text:'消費期限 2027.03.20',confidence:90}]).value"),'2027-03-20');
+console.log('8 numeric date recognition tests passed');
+(async()=>{
+  const makeWorker=outputs=>{const calls=[];return {calls,async setParameters(p){calls.push(['parameters',p.tessedit_char_whitelist])},async recognize(){calls.push(['recognize']);return {data:outputs.shift()}},async reinitialize(lang){calls.push(['language',lang])}}};
+  const recognize=run('recognizeDeadline');
+  const first=makeWorker([{text:'2027.03.15',confidence:96}]);let prep=0;
+  let result=await recognize(first,'image',()=>true,()=>{},async()=>{prep++;return 'enhanced'});
+  assert.equal(result.candidate.value,'2027-03-15');assert.equal(prep,0);assert.equal(first.calls.filter(c=>c[0]==='recognize').length,1);assert.equal(first.calls.some(c=>c[0]==='language'),false);
+  const second=makeWorker([{text:'2027.03.15',confidence:78},{text:'2027.03.15',confidence:91}]);
+  result=await recognize(second,'image',()=>true,()=>{},async()=> 'enhanced');assert.equal(result.candidate.value,'2027-03-15');assert.equal(second.calls.filter(c=>c[0]==='recognize').length,2);
+  const difficult=makeWorker([{text:'2027.03.15',confidence:70},{text:'2027.03.20',confidence:76},{text:'消費期限 2027.03.20',confidence:90}]);
+  result=await recognize(difficult,'image',()=>true,()=>{},async()=> 'enhanced');assert.equal(result.candidate.value,'2027-03-20');assert.equal(result.candidate.type,'消費期限');assert.equal(difficult.calls.some(c=>c[0]==='language'&&c[1]==='jpn+eng'),true);
+  console.log('9 adaptive OCR pipeline tests passed');
+})().catch(error=>{console.error(error);process.exitCode=1});

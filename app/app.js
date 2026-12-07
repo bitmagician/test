@@ -428,51 +428,26 @@ async function readDatePhoto(data) {
   const token = ++scanToken;
   let worker;
   $('dateCamera').disabled = true;
-  $('scanStatus').textContent = '期限日の文字を読み取り中…';
+  $('scanStatus').textContent = '期限日の数字を読み取り中…';
   try {
     const T = await loadOCR();
-    worker = await T.createWorker('jpn+eng', 1);
-    const results = [];
-    const passes = [
-      { mode: '7', image: () => data },
-      { mode: '6', image: () => enhancePhoto(data, 'contrast') },
-      { mode: '11', image: () => enhancePhoto(data, 'adaptive') },
-    ];
-    for (const [index, pass] of passes.entries()) {
-      if (token !== scanToken) return;
-      $('scanStatus').textContent = `期限日の文字を読み取り中… ${index + 1}/${passes.length}`;
-      const image = await Promise.resolve()
-        .then(pass.image)
-        .catch(() => data);
-      await worker.setParameters({
-        tessedit_pageseg_mode: pass.mode,
-        preserve_interword_spaces: '1',
-      });
-      results.push((await worker.recognize(image)).data.text);
-    }
-    if (token !== scanToken) return;
-    const dates = rankCandidates(results, dateCandidates);
-    $('ocrText').textContent = results.join('\n\n');
+    worker = await T.createWorker('eng', 1);
+    const result = await recognizeDeadline(worker, data, () => token === scanToken, message => { $('scanStatus').textContent = message; });
+    if (!result || token !== scanToken) return;
+    $('ocrText').textContent = result.texts.join('\n\n');
     $('ocrDetails').hidden = false;
-    if (
-      dates.length &&
-      (dates.length === 1 || dates[0].score > dates[1].score || dates[0].votes > dates[1].votes)
-    ) {
-      applyDateCandidate(dates[0]);
-      if (dates[0].score >= 100) $('type').value = dates[0].type;
+    if (result.candidate) {
+      applyDateCandidate(result.candidate);
+      if (result.candidate.score >= 100) $('type').value = result.candidate.type;
       $('scanStatus').textContent = '期限日を読み取りました。現物と照合してください。';
-    } else
-      $('scanStatus').textContent =
-        '期限日を確定できませんでした。もう一度撮影するか、手入力してください。';
+    } else {
+      $('scanStatus').textContent = '期限日を確定できませんでした。もう一度撮影するか、手入力してください。';
+    }
   } catch {
-    if (token === scanToken)
-      $('scanStatus').textContent =
-        '期限日の読み取りに失敗しました。再撮影または手入力してください。';
+    if (token === scanToken) $('scanStatus').textContent = '期限日の読み取りに失敗しました。再撮影または手入力してください。';
   } finally {
     if (worker) await worker.terminate().catch(() => {});
-    if (token === scanToken) {
-      $('dateCamera').disabled = false;
-    }
+    if (token === scanToken) $('dateCamera').disabled = false;
   }
 }
 $('addCamera').onclick = () => startCamera('photos');
@@ -600,6 +575,75 @@ function rankCandidates(results, extract) {
     (a, b) =>
       b.score + Math.min(30, (b.votes - 1) * 10) - (a.score + Math.min(30, (a.votes - 1) * 10)),
   );
+}
+// Accept a fast result only if the entire numeric OCR output is one valid date.
+function numericDateCandidate(text) {
+  const normalized = text.normalize('NFKC').trim().replace(/[。・]/g, '.');
+  const compact = normalized.replace(/\s*([.\/-])\s*/g, '$1').replace(/\.$/, '');
+  if (!/^(?:20\d{2}|\d{2})[.\/-]\d{1,2}(?:[.\/-]\d{1,2})?$|^20\d{4}(?:\d{2})?$/.test(compact)) return null;
+  const dates = dateCandidates(compact);
+  return dates.length === 1 ? dates[0] : null;
+}
+function chooseDeadline(results) {
+  const labeled = rankCandidates(results.filter(r => r.kind === 'label').map(r => r.text), dateCandidates);
+  const explicit = labeled.filter(c => c.score >= 100);
+  if (explicit.length) {
+    if (explicit.length === 1 || explicit[0].votes > explicit[1].votes) return explicit[0];
+    return null;
+  }
+  // If Japanese OCR found a manufacturing date, never re-use that value just because a numeric pass read it.
+  const blocked = new Set();
+  for (const r of results.filter(r => r.kind === 'label')) {
+    for (const line of r.text.split(/\r?\n/)) {
+      if (/製造\s*日|加工\s*日|包装\s*日/.test(line)) {
+        const raw = line.replace(/製造\s*日|加工\s*日|包装\s*日/g, '');
+        for (const date of dateCandidates(raw)) blocked.add(date.value);
+      }
+    }
+  }
+  const votes = new Map();
+  for (const result of results) {
+    const dates = result.kind === 'numeric' ? [numericDateCandidate(result.text)].filter(Boolean) : dateCandidates(result.text);
+    if (dates.length !== 1 || blocked.has(dates[0].value)) continue;
+    const date = dates[0], previous = votes.get(date.value);
+    votes.set(date.value, { candidate: date, count: (previous?.count || 0) + 1, confidence: Math.max(previous?.confidence || 0, result.confidence || 0) });
+  }
+  const ranked = [...votes.values()].sort((a, b) => b.count - a.count || b.confidence - a.confidence);
+  if (!ranked.length || (ranked.length > 1 && ranked[0].count === ranked[1].count)) return null;
+  return ranked[0].count >= 2 || ranked[0].confidence >= 80 ? ranked[0].candidate : null;
+}
+async function recognizeDeadline(worker, photo, active, progress, preprocess = enhancePhoto) {
+  const results = [];
+  const read = async (kind, mode, image) => {
+    if (!active()) return null;
+    await worker.setParameters({ tessedit_pageseg_mode: mode, tessedit_char_whitelist: kind === 'numeric' ? '0123456789./- ' : '', preserve_interword_spaces: '1' });
+    const { data } = await worker.recognize(image);
+    const result = { kind, text: data.text || '', confidence: Number(data.confidence) || 0 };
+    results.push(result);
+    return result;
+  };
+  const finish = candidate => ({ candidate, texts: results.map(r => r.text) });
+  const first = await read('numeric', '7', photo);
+  if (!first || !active()) return null;
+  const initial = numericDateCandidate(first.text);
+  if (initial && first.confidence >= 92) return finish(initial);
+  progress('数字を補正して読み取り中…');
+  const contrast = await Promise.resolve().then(() => preprocess(photo, 'contrast')).catch(() => photo);
+  const second = await read('numeric', '6', contrast);
+  if (!second || !active()) return null;
+  const corrected = numericDateCandidate(second.text);
+  if (initial && corrected && initial.value === corrected.value && Math.max(first.confidence, second.confidence) >= 75) return finish(corrected);
+  // Only difficult cases load Japanese OCR, so surrounding labels can distinguish expiry from manufacture dates.
+  progress('読み取りにくい文字と印字を確認中…');
+  await worker.reinitialize('jpn+eng', 1);
+  const label = await read('label', '11', contrast);
+  if (!label || !active()) return null;
+  const labeledDates = dateCandidates(label.text).filter(c => c.score >= 100);
+  if (labeledDates.length === 1 && label.confidence >= 75) return finish(labeledDates[0]);
+  const adaptive = await Promise.resolve().then(() => preprocess(photo, 'adaptive')).catch(() => photo);
+  await read('label', '6', adaptive);
+  if (!active()) return null;
+  return finish(chooseDeadline(results));
 }
 // Stretch the actual brightness range, then optionally use a local threshold.
 // A local threshold handles pale ink, shadows and uneven packaging backgrounds.
