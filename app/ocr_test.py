@@ -21,6 +21,8 @@ cv2.putText(image, '2027.06.14', (540, 240), cv2.FONT_HERSHEY_SIMPLEX, .65, (30,
 lines = worker['recognize'](image)
 recognized = set().union(*(keys(line['text']) for line in lines if line['confidence'] >= .7))
 assert recognized == {'2027-06-14'}, lines
+ink_match = worker['fast_ink_date'](image)
+assert ink_match is not None and keys(ink_match['text']) == {'2027-06-14'}, ink_match
 views = list(worker['centered_text_views'](np.full((480, 1440, 3), 225, np.uint8)))
 assert views[0].shape[:2] == (264, 1152)
 assert views[1].shape[:2] == (173, 792)

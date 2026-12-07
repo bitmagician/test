@@ -14,7 +14,12 @@ import numpy as np
 from rapidocr import RapidOCR
 
 # Keep the camera's up-to-2600-pixel capture intact instead of silently reducing it to 2000 pixels.
-engine = RapidOCR(params={'Global.max_side_len': 2600})
+cv2.setNumThreads(2)
+engine = RapidOCR(params={
+    'Global.max_side_len': 2600,
+    'EngineConfig.onnxruntime.intra_op_num_threads': 4,
+    'EngineConfig.onnxruntime.inter_op_num_threads': 1,
+})
 # Initialize the recognizer in the background worker before the first camera request.
 try:
     warmup = np.full((64, 320, 3), 255, dtype=np.uint8)
@@ -131,11 +136,59 @@ def date_consensus(views, minimum=0.80):
         return None
     return max((line for _, line in candidates), key=lambda line: line['confidence'])
 
+def ink_text_regions(image):
+    """Quickly find dark horizontal text-like regions (including dot-matrix stamps)."""
+    height, width = image.shape[:2]
+    scale = min(1.0, 1000 / width)
+    preview = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA) if scale < 1 else image
+    gray = cv2.cvtColor(preview, cv2.COLOR_BGR2GRAY)
+    rows, cols = gray.shape
+    kernel_size = max(7, round(cols / 85))
+    dark_strokes = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, np.ones((kernel_size, kernel_size), np.uint8))
+    mask = ((dark_strokes > 20) & (gray < 145)).astype(np.uint8) * 255
+    joined = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((max(3, rows // 60), max(11, cols // 45)), np.uint8))
+    contours, _ = cv2.findContours(joined, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    ranked = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if w < max(28, cols * .035) or h < 7 or not 2.5 <= w / h <= 24 or h > rows * .45:
+            continue
+        density = np.count_nonzero(mask[y:y+h, x:x+w]) / (w * h)
+        score = density * 2 + 1 - abs(x + w / 2 - cols / 2) / (cols / 2) - abs(y + h / 2 - rows / 2) / (rows / 2)
+        ranked.append((score, tuple(round(value / scale) for value in (x, y, w, h))))
+    return [box for _, box in sorted(ranked, reverse=True)[:4]]
+
+def fast_ink_date(image):
+    candidates = []
+    for x, y, w, h in ink_text_regions(image):
+        reads = []
+        for pad in (.20, .40):
+            px, py = max(2, round(h * pad)), max(2, round(h * .25))
+            crop = image[max(0, y-py):min(image.shape[0], y+h+py), max(0, x-px):min(image.shape[1], x+w+px)]
+            if not crop.size:
+                continue
+            scale = max(1.0, min(4.0, 100 / crop.shape[0]))
+            if scale > 1:
+                crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            reads.append(result_lines(engine(crop, use_det=False, use_cls=False, use_rec=True)))
+        match = date_consensus(reads, minimum=.90)
+        if match and not re.search(r'製造日|加工日|包装日', match['text']):
+            candidates.append(match)
+    values = set().union(*(date_keys(line['text']) for line in candidates))
+    # A complete date must agree in both crops. Ambiguous dates go to the full detector.
+    if len(values) == 1 and len(next(iter(values))) == 10:
+        return max(candidates, key=lambda line: line['confidence'])
+    return None
+
 def recognize(image):
     # The camera guide frames a single horizontal line. The recognizer alone is considerably faster.
     first = result_lines(engine(image, use_det=False, use_cls=False, use_rec=True))
     if has_date(first, 0.90):
         return first
+    # Avoid an expensive neural text-detection pass when the stamp can be located by its dark dots.
+    ink_date = fast_ink_date(image)
+    if ink_date:
+        return [ink_date]
     # A distant date can be too small for the recognizer when the entire wide frame is resized.
     # Read two smaller central views directly before the slower full text detector.
     views = list(centered_text_views(image))
