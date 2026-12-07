@@ -420,7 +420,7 @@ function cropFrameBounds(width, height, ratio) {
     h = Math.min(height, width / ratio);
   return [(width - w) / 2, (height - h) / 2, w, h];
 }
-function captureGuidedFrame(video, frame) {
+function drawGuidedFrame(video, frame) {
   const ratio = frame.clientWidth / frame.clientHeight;
   const [x, y, w, h] = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
   const scale = Math.min(1, 2600 / Math.max(w, h)),
@@ -428,16 +428,39 @@ function captureGuidedFrame(video, frame) {
   canvas.width = Math.max(1, Math.round(w * scale));
   canvas.height = Math.max(1, Math.round(h * scale));
   canvas.getContext('2d').drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height);
+  return canvas;
+}
+function captureGuidedFrame(video, frame) {
+  const canvas = drawGuidedFrame(video, frame);
   return canvas.toDataURL('image/jpeg', 0.96);
 }
+function captureGuidedBlob(video, frame) {
+  const canvas = drawGuidedFrame(video, frame);
+  if (!canvas.toBlob) return Promise.resolve(canvas.toDataURL('image/jpeg', 0.96));
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => (blob ? resolve(blob) : reject(Error('Camera image unavailable'))),
+      'image/jpeg',
+      0.96,
+    );
+  });
+}
 // Send exactly the captured JPEG bytes. Base64 JSON was about 33% larger over ngrok.
-async function requestLocalOcr(kind, data, timeout, cancelSignal) {
-  const [header, encoded] = data.split(',', 2);
-  const mime = header.match(/^data:([^;]+);base64$/)?.[1] || 'image/jpeg';
-  const decoded = atob(encoded);
-  const bytes = new Uint8Array(decoded.length);
-  for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
-  const response = await fetch(`/api/ocr/${kind}`, {
+async function requestLocalOcr(kind, data, timeout, cancelSignal, fast = false) {
+  let mime, bytes, encoded;
+  if (typeof Blob !== 'undefined' && data instanceof Blob) {
+    mime = data.type || 'image/jpeg';
+    bytes = data;
+  } else {
+    const [header, payload] = data.split(',', 2);
+    encoded = payload;
+    mime = header.match(/^data:([^;]+);base64$/)?.[1] || 'image/jpeg';
+    const decoded = atob(encoded);
+    bytes = new Uint8Array(decoded.length);
+    for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
+  }
+  const endpoint = `/api/ocr/${kind}${fast ? '?fast=1' : ''}`;
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: { 'Content-Type': mime },
     body: bytes,
@@ -448,7 +471,14 @@ async function requestLocalOcr(kind, data, timeout, cancelSignal) {
   });
   // Compatibility with an older running server during an update.
   if (response.status === 415) {
-    return fetch(`/api/ocr/${kind}`, {
+    if (!encoded)
+      encoded = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(data);
+      });
+    return fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ image: encoded }),
@@ -476,7 +506,9 @@ async function scanLiveFrames({
   while (active()) {
     let result = null;
     try {
-      result = await recognize(capture());
+      const frame = await capture();
+      if (!active()) return;
+      result = await recognize(frame);
     } catch {
       /* Try the next frame. */
     }
@@ -503,13 +535,19 @@ function startAutoScan(mode, request) {
   autoScanController = controller;
   const active = () =>
     request === cameraRequest && !controller.signal.aborted && $('cameraDialog').open;
-  const capture = () => captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
+  const capture = () =>
+    mode === 'date'
+      ? captureGuidedBlob($('cameraVideo'), $('cameraFrame'))
+      : captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
+  let attempts = 0;
   const recognize = async (data) => {
+    const fast = mode === 'date' && ++attempts % 3 !== 0;
     const response = await requestLocalOcr(
       mode === 'barcode' ? 'barcode' : 'date',
       data,
       mode === 'date' ? 12000 : 6500,
       controller.signal,
+      fast,
     );
     if (!response.ok || !active()) return null;
     const output = await response.json();
@@ -540,20 +578,23 @@ function startAutoScan(mode, request) {
       $('scanStatus').textContent = '期限日を自動で読み取りました。現物と照合してください。';
     }
   };
-  const pause = () => new Promise((resolve) => setTimeout(resolve, 550));
-  // Let autofocus settle before the first full-quality frame is sent.
-  setTimeout(() => {
-    if (active())
-      scanLiveFrames({
-        active,
-        capture,
-        recognize,
-        accept,
-        pause,
-        required: mode === 'date' ? 2 : 1,
-        maxMisses: mode === 'date' ? 1 : 0,
-      });
-  }, 350);
+  const pause = () => new Promise((resolve) => setTimeout(resolve, mode === 'date' ? 200 : 550));
+  // Dates start as soon as the live video is available; missed focus is handled by retries.
+  setTimeout(
+    () => {
+      if (active())
+        scanLiveFrames({
+          active,
+          capture,
+          recognize,
+          accept,
+          pause,
+          required: mode === 'date' ? 2 : 1,
+          maxMisses: mode === 'date' ? 1 : 0,
+        });
+    },
+    mode === 'date' ? 0 : 350,
+  );
 }
 async function readDatePhoto(data) {
   const token = ++scanToken;

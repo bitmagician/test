@@ -180,7 +180,7 @@ def fast_ink_date(image):
         return max(candidates, key=lambda line: line['confidence'])
     return None
 
-def recognize(image):
+def recognize(image, fast_only=False):
     # The camera guide frames a single horizontal line. The recognizer alone is considerably faster.
     first = result_lines(engine(image, use_det=False, use_cls=False, use_rec=True))
     if has_date(first, 0.90):
@@ -196,6 +196,10 @@ def recognize(image):
     verified = date_consensus(central_reads)
     if verified:
         return [verified]
+    if fast_only:
+        # A live camera frame may simply be out of focus. Let the next frame arrive quickly.
+        # The browser periodically requests the complete recognition pipeline as well.
+        return []
     # Detection isolates text from the rest of the package when the frame contains multiple lines.
     detection = engine(image, use_det=True, use_cls=False, use_rec=True, box_thresh=.30, unclip_ratio=1.8)
     detected = refine_distant_regions(image, detection)
@@ -227,7 +231,7 @@ def process(job):
         formats = zxingcpp.BarcodeFormat.EAN13 | zxingcpp.BarcodeFormat.EAN8 | zxingcpp.BarcodeFormat.UPCA | zxingcpp.BarcodeFormat.ITF
         codes = [hit.text for hit in zxingcpp.read_barcodes(image, formats=formats, try_rotate=False)]
         return {'id': job['id'], 'codes': list(dict.fromkeys(codes)), 'elapsedMs': round((time.perf_counter() - started) * 1000)}
-    return {'id': job['id'], 'lines': recognize(image), 'elapsedMs': round((time.perf_counter() - started) * 1000)}
+    return {'id': job['id'], 'lines': recognize(image, fast_only=job.get('fast') is True), 'elapsedMs': round((time.perf_counter() - started) * 1000)}
 
 for line in sys.stdin:
     job = None

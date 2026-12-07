@@ -74,7 +74,7 @@ function getOcrWorker() {
   });
   return child;
 }
-function runOcr(image, kind) {
+function runOcr(image, kind, fast = false) {
   if (activeOcr) return Promise.reject(Error('OCR busy'));
   const child = getOcrWorker();
   return new Promise((resolve, reject) => {
@@ -83,7 +83,7 @@ function runOcr(image, kind) {
       if (activeOcr?.id === id) { activeOcr = null; child.kill(); reject(Error('OCR timeout')); }
     }, 20000);
     activeOcr = { id, child, resolve, reject, timer };
-    child.stdin.write(JSON.stringify({ id, image, kind }) + '\n');
+    child.stdin.write(JSON.stringify({ id, image, kind, fast }) + '\n');
   });
 }
 const MAX_OCR_BODY = 6 * 1024 * 1024;
@@ -101,7 +101,8 @@ async function handleOcr(req, res, kind) {
     const body = Buffer.concat(chunks);
     const image = binary ? body.toString('base64') : JSON.parse(body.toString('utf8')).image;
     if (typeof image !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) { res.writeHead(400); return res.end(JSON.stringify({ error: 'Invalid image' })); }
-    const result = await runOcr(image, kind);
+    const fast = kind === 'date' && new URL(req.url, 'http://localhost').searchParams.get('fast') === '1';
+    const result = await runOcr(image, kind, fast);
     res.setHeader("Server-Timing", `ocr;dur=${result.elapsedMs || 0}`);
     res.end(JSON.stringify({ lines: result.lines, codes: result.codes, elapsedMs: result.elapsedMs }));
   } catch (e) {

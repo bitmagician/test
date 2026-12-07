@@ -503,3 +503,42 @@ console.log('10 date-pattern tests passed');
   console.error(error);
   process.exitCode = 1;
 });
+(async () => {
+  const isolated = vm.createContext({ Blob: globalThis.Blob, AbortSignal: globalThis.AbortSignal });
+  const start = js.indexOf('async function requestLocalOcr('),
+    end = js.indexOf('// Scan one frame at a time', start);
+  vm.runInContext(js.slice(start, end), isolated);
+  const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/jpeg' });
+  let sent;
+  isolated.fetch = async (url, options) => {
+    sent = { ...options, url };
+    return { status: 200, ok: true };
+  };
+  await vm.runInContext('requestLocalOcr', isolated)('date', blob, 1000, undefined, true);
+  assert.equal(sent.url, '/api/ocr/date?fast=1');
+  assert.equal(sent.body, blob);
+  assert.equal(sent.headers['Content-Type'], 'image/jpeg');
+  const scan = run('scanLiveFrames');
+  let captured = false,
+    recognized = false;
+  await scan({
+    active: () => true,
+    capture: async () => {
+      captured = true;
+      return blob;
+    },
+    recognize: async (frame) => {
+      assert.equal(captured, true);
+      assert.equal(frame, blob);
+      recognized = true;
+      return { key: '2027-06-14', strong: true };
+    },
+    accept: () => {},
+    pause: async () => {},
+  });
+  assert.equal(recognized, true);
+  console.log('6 asynchronous full-quality capture tests passed');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

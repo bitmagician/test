@@ -21,6 +21,9 @@ cv2.putText(image, '2027.06.14', (540, 240), cv2.FONT_HERSHEY_SIMPLEX, .65, (30,
 lines = worker['recognize'](image)
 recognized = set().union(*(keys(line['text']) for line in lines if line['confidence'] >= .7))
 assert recognized == {'2027-06-14'}, lines
+fast_lines = worker['recognize'](image, fast_only=True)
+assert set().union(*(keys(line['text']) for line in fast_lines)) == {'2027-06-14'}, fast_lines
+assert worker['recognize'](np.full((160, 480, 3), 255, np.uint8), fast_only=True) == []
 ink_match = worker['fast_ink_date'](image)
 assert ink_match is not None and keys(ink_match['text']) == {'2027-06-14'}, ink_match
 views = list(worker['centered_text_views'](np.full((480, 1440, 3), 225, np.uint8)))
