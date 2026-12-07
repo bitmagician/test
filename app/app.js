@@ -424,6 +424,28 @@ function captureGuidedFrame(video, frame) {
   canvas.getContext('2d').drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height);
   return canvas.toDataURL('image/jpeg', 0.96);
 }
+// Send exactly the captured JPEG bytes. Base64 JSON was about 33% larger over ngrok.
+async function requestLocalOcr(kind, data, timeout) {
+  const [header, encoded] = data.split(',', 2);
+  const mime = header.match(/^data:([^;]+);base64$/)?.[1] || 'image/jpeg';
+  const decoded = atob(encoded);
+  const bytes = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i);
+  const response = await fetch(`/api/ocr/${kind}`, {
+    method: 'POST',
+    headers: { 'Content-Type': mime },
+    body: bytes,
+    signal: AbortSignal.timeout(timeout),
+  });
+  // Compatibility with an older running server during an update.
+  if (response.status === 415) {
+    return fetch(`/api/ocr/${kind}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: encoded }), signal: AbortSignal.timeout(timeout),
+    });
+  }
+  return response;
+}
 async function readDatePhoto(data) {
   const token = ++scanToken;
   let worker;
@@ -432,7 +454,7 @@ async function readDatePhoto(data) {
   try {
     let result = null;
     try {
-      const response = await fetch('/api/ocr/date', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:data.split(',')[1]}),signal:AbortSignal.timeout(22000)});
+      const response = await requestLocalOcr('date', data, 22000);
       if (response.ok) {
         const output = await response.json();
         const candidate = choosePaddleDeadline(output.lines || []);
@@ -1202,7 +1224,7 @@ async function detectPhotoBarcode(data) {
   if (codes.length) return codes;
   // The local PC decodes the horizontal barcode image using native ZXing-C++.
   try {
-    const response = await fetch('/api/ocr/barcode', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:data.split(',')[1]}),signal:AbortSignal.timeout(6000)});
+    const response = await requestLocalOcr('barcode', data, 6000);
     if (response.ok) {
       const output = await response.json();
       const matches = [...new Set((output.codes || []).filter(validBarcode))];

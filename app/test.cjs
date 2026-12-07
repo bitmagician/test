@@ -236,3 +236,14 @@ assert.equal(run("choosePaddleDeadline([{text:'2027.03',confidence:.96}]).value"
 assert.equal(run("choosePaddleDeadline([{text:'製造日 2027.03.15',confidence:.94},{text:'消費期限 2027.03.20',confidence:.91}]).value"),'2027-03-20');
 assert.equal(run("choosePaddleDeadline([{text:'2027.03.15',confidence:.91},{text:'2027.03.20',confidence:.95}])"),null);
 console.log('4 PaddleOCR result tests passed');
+(async()=>{
+  const request=run('requestLocalOcr');
+  ctx.atob=globalThis.atob;ctx.AbortSignal=globalThis.AbortSignal;
+  const calls=[];ctx.fetch=async(url,options)=>{calls.push([url,options]);return {status:200,ok:true}};
+  await request('date','data:image/jpeg;base64,AQIDBA==',1000);
+  assert.equal(calls[0][0],'/api/ocr/date');assert.equal(calls[0][1].headers['Content-Type'],'image/jpeg');assert.deepEqual(Array.from(calls[0][1].body),[1,2,3,4]);
+  calls.length=0;ctx.fetch=async(url,options)=>{calls.push([url,options]);return {status:calls.length===1?415:200,ok:calls.length>1}};
+  await request('barcode','data:image/jpeg;base64,AQIDBA==',1000);
+  assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1][1].body).image,'AQIDBA==');
+  console.log('5 lossless binary upload tests passed');
+})().catch(error=>{console.error(error);process.exitCode=1});

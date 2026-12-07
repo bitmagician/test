@@ -92,13 +92,17 @@ async function handleOcr(req, res, kind) {
   res.setHeader('Cache-Control', 'no-store');
   if (activeOcr) { res.writeHead(429); return res.end(JSON.stringify({ error: 'OCR busy' })); }
   if (Number(req.headers['content-length'] || 0) > MAX_OCR_BODY) { res.writeHead(413); return res.end(JSON.stringify({ error: 'Image too large' })); }
-  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) { res.writeHead(415); return res.end(JSON.stringify({ error: 'JSON required' })); }
+  const contentType = req.headers['content-type'] || '';
+  const binary = /^image\/(jpeg|png|webp)\b/i.test(contentType);
+  if (!binary && !/^application\/json\b/i.test(contentType)) { res.writeHead(415); return res.end(JSON.stringify({ error: 'Unsupported image format' })); }
   try {
     let size = 0; const chunks = [];
     for await (const chunk of req) { size += chunk.length; if (size > MAX_OCR_BODY) { res.writeHead(413); res.end(JSON.stringify({ error: 'Image too large' })); return; } chunks.push(chunk); }
-    const { image } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const body = Buffer.concat(chunks);
+    const image = binary ? body.toString('base64') : JSON.parse(body.toString('utf8')).image;
     if (typeof image !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) { res.writeHead(400); return res.end(JSON.stringify({ error: 'Invalid image' })); }
     const result = await runOcr(image, kind);
+    res.setHeader("Server-Timing", `ocr;dur=${result.elapsedMs || 0}`);
     res.end(JSON.stringify({ lines: result.lines, codes: result.codes, elapsedMs: result.elapsedMs }));
   } catch (e) {
     res.writeHead(e.message === 'OCR busy' ? 429 : 503);

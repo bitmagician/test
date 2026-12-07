@@ -15,8 +15,16 @@ from rapidocr import RapidOCR
 engine = RapidOCR()
 # Initialize the recognizer in the background worker before the first camera request.
 try:
-    engine(np.full((48, 192, 3), 255, dtype=np.uint8), use_det=False, use_cls=False, use_rec=True)
+    warmup = np.full((64, 320, 3), 255, dtype=np.uint8)
+    cv2.putText(warmup, '2027.06.14', (8, 45), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (0, 0, 0), 2)
+    engine(warmup, use_det=False, use_cls=False, use_rec=True)
+    # Also load the slower detector in advance, so difficult prints do not pay its startup cost.
+    engine(warmup, use_det=True, use_cls=False, use_rec=True)
 except Exception:
+    pass
+try:
+    import zxingcpp
+except ImportError:
     pass
 DATE_PATTERN = re.compile(r'(?<!\d)(?:20\d{2}|\d{2})\s*[.\-/年]\s*\d{1,2}(?:\s*[.\-/月]\s*\d{1,2})?(?!\d)|(?<!\d)20\d{4}(?:\d{2})?(?!\d)')
 
