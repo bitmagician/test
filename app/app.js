@@ -492,9 +492,111 @@ function focusScore(pixels, width, height) {
   }
   return count ? sum / count : 0;
 }
+// A sharp floor or table is not a date. Look locally for a compact horizontal group of
+// several contrasting character strokes before spending time uploading a frame.
+function hasDateLikeText(pixels, width, height) {
+  const gray = new Uint8Array(width * height);
+  for (let i = 0; i < gray.length; i++) {
+    gray[i] = Math.round(
+      pixels[i * 4] * 0.299 + pixels[i * 4 + 1] * 0.587 + pixels[i * 4 + 2] * 0.114,
+    );
+  }
+  const stride = width + 1;
+  const integral = new Uint32Array(stride * (height + 1));
+  for (let y = 0; y < height; y++) {
+    let running = 0;
+    for (let x = 0; x < width; x++) {
+      running += gray[y * width + x];
+      integral[(y + 1) * stride + x + 1] = integral[y * stride + x + 1] + running;
+    }
+  }
+  const radius = Math.max(3, Math.round(width / 90));
+  const left = Math.floor(width * 0.08),
+    right = Math.ceil(width * 0.92);
+  const top = Math.floor(height * 0.08),
+    bottom = Math.ceil(height * 0.92);
+  for (const polarity of [-1, 1]) {
+    const mask = new Uint8Array(gray.length),
+      rows = new Uint16Array(height);
+    for (let y = top; y < bottom; y++) {
+      const y0 = Math.max(0, y - radius),
+        y1 = Math.min(height, y + radius + 1);
+      for (let x = left; x < right; x++) {
+        const x0 = Math.max(0, x - radius),
+          x1 = Math.min(width, x + radius + 1);
+        const area = (x1 - x0) * (y1 - y0);
+        const mean =
+          (integral[y1 * stride + x1] -
+            integral[y0 * stride + x1] -
+            integral[y1 * stride + x0] +
+            integral[y0 * stride + x0]) /
+          area;
+        if (polarity * (gray[y * width + x] - mean) > 20) {
+          mask[y * width + x] = 1;
+          rows[y]++;
+        }
+      }
+    }
+    // Examine overlapping small rows of text, allowing gaps between individual characters.
+    for (const bandHeight of [10, 16, 24, 36]) {
+      if (bandHeight > height * 0.55) continue;
+      for (let y = top; y + bandHeight <= bottom; y += Math.max(3, Math.floor(bandHeight / 3))) {
+        let rowInk = 0;
+        for (let r = y; r < y + bandHeight; r++) rowInk += rows[r];
+        if (rowInk < bandHeight * 3) continue;
+        let groups = [],
+          start = -1,
+          last = -1,
+          ink = 0;
+        for (let x = left; x < right; x++) {
+          let count = 0;
+          for (let r = y; r < y + bandHeight; r++) count += mask[r * width + x];
+          if (count >= Math.max(2, bandHeight * 0.12)) {
+            if (start < 0) {
+              start = x;
+              ink = 0;
+            }
+            last = x;
+            ink += count;
+          } else if (start >= 0) {
+            groups.push({ start, end: last, ink });
+            start = -1;
+          }
+        }
+        if (start >= 0) groups.push({ start, end: last, ink });
+        for (let from = 0; from < groups.length; from++) {
+          let end = groups[from].end,
+            total = groups[from].ink;
+          for (let to = from + 1; to < groups.length; to++) {
+            if (groups[to].start - end > Math.max(8, bandHeight * 0.7)) break;
+            end = groups[to].end;
+            total += groups[to].ink;
+            const span = end - groups[from].start + 1;
+            const density = total / (span * bandHeight);
+            const center = (groups[from].start + end) / 2;
+            if (
+              center >= width * 0.25 &&
+              center <= width * 0.75 &&
+              y + bandHeight / 2 >= height * 0.12 &&
+              y + bandHeight / 2 <= height * 0.88 &&
+              to - from + 1 >= 6 &&
+              span >= Math.max(38, bandHeight * 2.5) &&
+              span <= width * 0.8 &&
+              density >= 0.15 &&
+              density <= 0.5
+            )
+              return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
 async function captureSharpDateFrame(video, frame) {
   let bestCanvas,
-    bestScore = -1;
+    bestScore = -1,
+    textFrames = 0;
   const preview = document.createElement('canvas');
   const ratio = frame.clientWidth / frame.clientHeight;
   preview.width = 480;
@@ -505,20 +607,20 @@ async function captureSharpDateFrame(video, frame) {
       if (sample) await new Promise((resolve) => setTimeout(resolve, 65));
       const [x, y, w, h] = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
       ctx.drawImage(video, x, y, w, h, 0, 0, preview.width, preview.height);
-      const score = focusScore(
-        ctx.getImageData(0, 0, preview.width, preview.height).data,
-        preview.width,
-        preview.height,
-      );
+      const pixels = ctx.getImageData(0, 0, preview.width, preview.height).data;
+      if (!hasDateLikeText(pixels, preview.width, preview.height)) continue;
+      textFrames++;
+      const score = focusScore(pixels, preview.width, preview.height);
       if (score > bestScore) {
         bestScore = score;
         bestCanvas = drawGuidedFrame(video, frame);
       }
     }
   } catch {
-    // A browser that does not support preview sampling still uses the ordinary full-quality capture.
+    // A missing or transitioning video frame is not sent. The next preview can be checked instead.
   }
-  return encodeCameraCanvas(bestCanvas || drawGuidedFrame(video, frame));
+  // Require the pattern in at least two preview frames so a passing edge is not uploaded.
+  return bestCanvas && textFrames >= 2 ? encodeCameraCanvas(bestCanvas) : null;
 }
 // Send exactly the captured JPEG bytes. Base64 JSON was about 33% larger over ngrok.
 async function requestLocalOcr(kind, data, timeout, cancelSignal, fast = false) {
@@ -583,7 +685,7 @@ async function scanLiveFrames({
     try {
       const frame = await capture();
       if (!active()) return;
-      result = await recognize(frame);
+      if (frame) result = await recognize(frame);
     } catch {
       /* Try the next frame. */
     }
@@ -610,10 +712,15 @@ function startAutoScan(mode, request) {
   autoScanController = controller;
   const active = () =>
     request === cameraRequest && !controller.signal.aborted && $('cameraDialog').open;
-  const capture = () =>
-    mode === 'date'
-      ? captureSharpDateFrame($('cameraVideo'), $('cameraFrame'))
-      : captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
+  const capture = async () => {
+    if (mode !== 'date') return captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
+    const data = await captureSharpDateFrame($('cameraVideo'), $('cameraFrame'));
+    if (!data && active()) {
+      $('cameraStatus').textContent = '期限日の印字が枠内に映るのを待っています。';
+      $('dateScanTiming').textContent = '印字検出待ち：画像は送信していません';
+    }
+    return data;
+  };
   let attempts = 0;
   const recognize = async (data) => {
     const fast = mode === 'date' && ++attempts % 3 !== 0;

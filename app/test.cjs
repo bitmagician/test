@@ -551,3 +551,38 @@ for (let y = 0; y < 16; y++)
 assert.equal(focus(flat, 16, 16), 0);
 assert.ok(focus(sharp, 16, 16) > focus(flat, 16, 16));
 console.log('2 camera focus tests passed');
+const gate = run('hasDateLikeText');
+const empty = new Uint8ClampedArray(480 * 160 * 4).fill(210);
+assert.equal(gate(empty, 480, 160), false);
+const stripe = new Uint8ClampedArray(empty);
+for (let y = 55; y < 85; y++)
+  for (let x = 100; x < 370; x++) for (let c = 0; c < 3; c++) stripe[(y * 480 + x) * 4 + c] = 30;
+assert.equal(gate(stripe, 480, 160), false);
+const letters = new Uint8ClampedArray(empty);
+for (let n = 0; n < 9; n++)
+  for (let y = 65; y < 82; y++)
+    for (let x = 150 + n * 15; x < 156 + n * 15; x++)
+      for (let c = 0; c < 3; c++) letters[(y * 480 + x) * 4 + c] = 35;
+assert.equal(gate(letters, 480, 160), true);
+console.log('3 local text presence tests passed');
+(async () => {
+  const scan = run('scanLiveFrames');
+  let calls = 0,
+    frames = [null, null, 'text-frame'];
+  await scan({
+    active: () => true,
+    capture: () => frames.shift(),
+    recognize: async (frame) => {
+      calls++;
+      assert.equal(frame, 'text-frame');
+      return { key: '2027-06-14', strong: true };
+    },
+    accept: () => {},
+    pause: async () => {},
+  });
+  assert.equal(calls, 1);
+  console.log('2 no-upload-before-detection tests passed');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
