@@ -17,4 +17,19 @@ try {
     Start-Service -Name $name
     (Get-Service -Name $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
 }
+# Verify the actual LocalService process, not only the administrator's Python runtime.
+$blankImage = 'iVBORw0KGgoAAAANSUhEUgAAAIAAAAAwCAIAAABWluXpAAAAhElEQVR4nO3TMREAMAwDsbT8OScwfpEIePjz292h88NtBOh5QEyAmAAxAWICxASICRATICZATICYADEBYgLEBIgJEBMgJkBMgJgAMQFiAsQEiAkQEyAmQEyAmAAxAWICxASICRATICZATICYADEBYgLEBIgJEBMgJkBMgJgAMQFiAkzrAJARA13qRQnqAAAAAElFTkSuQmCC'
+$body = @{ image = $blankImage } | ConvertTo-Json -Compress
+foreach ($kind in @('date','barcode')) {
+    $ready = $false
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        try {
+            Invoke-RestMethod -Uri "http://127.0.0.1:8000/api/ocr/$kind" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 25 | Out-Null
+            $ready = $true
+            break
+        } catch { Start-Sleep -Seconds 2 }
+    }
+    if (-not $ready) { throw "OCR service check failed: $kind. The application is running but local recognition is not ready." }
+    Write-Host "OCR service check OK: $kind" -ForegroundColor Green
+}
 Write-Host 'FoodInventoryTest updated.' -ForegroundColor Green

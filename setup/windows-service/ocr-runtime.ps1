@@ -8,6 +8,9 @@ function New-FoodOcrRuntime([string]$Target, [string]$Requirements) {
             & $python.Source -m pip install --disable-pip-version-check --target $packages --platform win_amd64 --python-version 3.10 --implementation cp --abi cp310 --only-binary=:all: 'zxing-cpp==2.3.0'
             if ($LASTEXITCODE -ne 0) { throw 'Barcode dependencies could not be installed.' }
         }
+        # Package installers may move files with their original ACLs. Ensure the service can read them.
+        & icacls $Target /grant:r '*S-1-5-19:(OI)(CI)RX' /T /C | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Could not grant OCR runtime access to LocalService.' }
         & $existing -c 'import zxingcpp; from rapidocr import RapidOCR'
         if ($LASTEXITCODE -ne 0) { throw 'Barcode runtime validation failed.' }
         return
@@ -30,4 +33,6 @@ function New-FoodOcrRuntime([string]$Target, [string]$Requirements) {
     Write-Host 'OCR runtime ready.'
     New-Item -ItemType Directory -Path $Target -Force | Out-Null
     Copy-Item -Path (Join-Path $stage '*') -Destination $Target -Recurse -Force
+    & icacls $Target /grant:r '*S-1-5-19:(OI)(CI)RX' /T /C | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not grant OCR runtime access to LocalService.' }
 }

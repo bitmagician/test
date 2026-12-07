@@ -10,7 +10,6 @@ import re
 os.environ.setdefault('OMP_NUM_THREADS', '2')
 import cv2
 import numpy as np
-import zxingcpp
 from rapidocr import RapidOCR
 
 engine = RapidOCR()
@@ -52,6 +51,8 @@ def process(job):
         raise ValueError('invalid image')
     started = time.perf_counter()
     if job.get('kind') == 'barcode':
+        # A missing barcode dependency must never prevent date OCR from starting.
+        import zxingcpp
         formats = zxingcpp.BarcodeFormat.EAN13 | zxingcpp.BarcodeFormat.EAN8 | zxingcpp.BarcodeFormat.UPCA | zxingcpp.BarcodeFormat.ITF
         codes = [hit.text for hit in zxingcpp.read_barcodes(image, formats=formats, try_rotate=False)]
         return {'id': job['id'], 'codes': list(dict.fromkeys(codes)), 'elapsedMs': round((time.perf_counter() - started) * 1000)}

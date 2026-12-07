@@ -417,12 +417,12 @@ function cropFrameBounds(width, height, ratio) {
 function captureGuidedFrame(video, frame) {
   const ratio = frame.clientWidth / frame.clientHeight;
   const [x, y, w, h] = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
-  const scale = Math.min(1, 1600 / Math.max(w, h)),
+  const scale = Math.min(1, 2600 / Math.max(w, h)),
     canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(w * scale));
   canvas.height = Math.max(1, Math.round(h * scale));
   canvas.getContext('2d').drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.90);
+  return canvas.toDataURL('image/jpeg', 0.96);
 }
 async function readDatePhoto(data) {
   const token = ++scanToken;
