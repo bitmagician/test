@@ -10,9 +10,15 @@ import re
 os.environ.setdefault('OMP_NUM_THREADS', '2')
 import cv2
 import numpy as np
+import zxingcpp
 from rapidocr import RapidOCR
 
 engine = RapidOCR()
+# Initialize the recognizer in the background worker before the first camera request.
+try:
+    engine(np.full((48, 192, 3), 255, dtype=np.uint8), use_det=False, use_cls=False, use_rec=True)
+except Exception:
+    pass
 DATE_PATTERN = re.compile(r'(?<!\d)(?:20\d{2}|\d{2})\s*[.\-/年]\s*\d{1,2}(?:\s*[.\-/月]\s*\d{1,2})?(?!\d)|(?<!\d)20\d{4}(?:\d{2})?(?!\d)')
 
 def result_lines(output):
@@ -45,6 +51,10 @@ def process(job):
     if image is None or image.shape[0] * image.shape[1] > 12000000:
         raise ValueError('invalid image')
     started = time.perf_counter()
+    if job.get('kind') == 'barcode':
+        formats = zxingcpp.BarcodeFormat.EAN13 | zxingcpp.BarcodeFormat.EAN8 | zxingcpp.BarcodeFormat.UPCA | zxingcpp.BarcodeFormat.ITF
+        codes = [hit.text for hit in zxingcpp.read_barcodes(image, formats=formats, try_rotate=False)]
+        return {'id': job['id'], 'codes': list(dict.fromkeys(codes)), 'elapsedMs': round((time.perf_counter() - started) * 1000)}
     return {'id': job['id'], 'lines': recognize(image), 'elapsedMs': round((time.perf_counter() - started) * 1000)}
 
 for line in sys.stdin:

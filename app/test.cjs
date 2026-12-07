@@ -115,8 +115,8 @@ assert.deepEqual(
 ctx.video = { videoWidth: 1920, videoHeight: 1080 };
 ctx.frame = { clientWidth: 400, clientHeight: 100 };
 run('captureGuidedFrame(video,frame)');
-assert.deepEqual([canvas.width, canvas.height], [1920, 480]);
-assert.deepEqual(drawn, [ctx.video, 0, 300, 1920, 480, 0, 0, 1920, 480]);
+assert.deepEqual([canvas.width, canvas.height], [1600, 400]);
+assert.deepEqual(drawn, [ctx.video, 0, 300, 1920, 480, 0, 0, 1600, 400]);
 console.log('4 guided crop tests passed');
 assert.equal(run("extractDate('賞味期限 2027年3月')"), '2027-03');
 assert.equal(run("extractDate('賞味期限 27.03')"), '2027-03');

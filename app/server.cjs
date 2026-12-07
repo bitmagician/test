@@ -74,7 +74,7 @@ function getOcrWorker() {
   });
   return child;
 }
-function runOcr(image) {
+function runOcr(image, kind) {
   if (activeOcr) return Promise.reject(Error('OCR busy'));
   const child = getOcrWorker();
   return new Promise((resolve, reject) => {
@@ -83,11 +83,11 @@ function runOcr(image) {
       if (activeOcr?.id === id) { activeOcr = null; child.kill(); reject(Error('OCR timeout')); }
     }, 20000);
     activeOcr = { id, child, resolve, reject, timer };
-    child.stdin.write(JSON.stringify({ id, image }) + '\n');
+    child.stdin.write(JSON.stringify({ id, image, kind }) + '\n');
   });
 }
 const MAX_OCR_BODY = 6 * 1024 * 1024;
-async function handleOcr(req, res) {
+async function handleOcr(req, res, kind) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   if (activeOcr) { res.writeHead(429); return res.end(JSON.stringify({ error: 'OCR busy' })); }
@@ -98,15 +98,16 @@ async function handleOcr(req, res) {
     for await (const chunk of req) { size += chunk.length; if (size > MAX_OCR_BODY) { res.writeHead(413); res.end(JSON.stringify({ error: 'Image too large' })); return; } chunks.push(chunk); }
     const { image } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
     if (typeof image !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) { res.writeHead(400); return res.end(JSON.stringify({ error: 'Invalid image' })); }
-    const result = await runOcr(image);
-    res.end(JSON.stringify({ lines: result.lines, elapsedMs: result.elapsedMs }));
+    const result = await runOcr(image, kind);
+    res.end(JSON.stringify({ lines: result.lines, codes: result.codes, elapsedMs: result.elapsedMs }));
   } catch (e) {
     res.writeHead(e.message === 'OCR busy' ? 429 : 503);
     res.end(JSON.stringify({ error: 'Local OCR unavailable' }));
   }
 }
 const handler = (req, res) => {
-  if (req.method === 'POST' && req.url.split('?')[0] === '/api/ocr/date') return handleOcr(req, res);
+  const ocrMatch = req.url.split('?')[0].match(/^\/api\/ocr\/(date|barcode)$/);
+  if (req.method === 'POST' && ocrMatch) return handleOcr(req, res, ocrMatch[1]);
   const productMatch = req.url
     .split('?')[0]
     .match(/^\/api\/product\/(\d{8}|\d{12}|\d{13}|\d{14})$/);
@@ -128,3 +129,6 @@ for (const host of ['127.0.0.1', '::1']) {
       console.log('Food app on ' + host + ':' + port + ' (keep this window open)'),
     );
 }
+
+// Prewarm the local OCR model while the server is waiting for requests.
+if (fs.existsSync(path.join(__dirname, 'ocr_worker.py'))) getOcrWorker();

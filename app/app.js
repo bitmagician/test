@@ -417,12 +417,12 @@ function cropFrameBounds(width, height, ratio) {
 function captureGuidedFrame(video, frame) {
   const ratio = frame.clientWidth / frame.clientHeight;
   const [x, y, w, h] = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
-  const scale = Math.min(1, 2600 / Math.max(w, h)),
+  const scale = Math.min(1, 1600 / Math.max(w, h)),
     canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(w * scale));
   canvas.height = Math.max(1, Math.round(h * scale));
   canvas.getContext('2d').drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.96);
+  return canvas.toDataURL('image/jpeg', 0.90);
 }
 async function readDatePhoto(data) {
   const token = ++scanToken;
@@ -1200,6 +1200,15 @@ async function detectPhotoBarcode(data) {
     }
   } catch {}
   if (codes.length) return codes;
+  // The local PC decodes the horizontal barcode image using native ZXing-C++.
+  try {
+    const response = await fetch('/api/ocr/barcode', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:data.split(',')[1]}),signal:AbortSignal.timeout(6000)});
+    if (response.ok) {
+      const output = await response.json();
+      const matches = [...new Set((output.codes || []).filter(validBarcode))];
+      if (matches.length) return matches;
+    }
+  } catch { /* Use the browser ZXing fallback if the local PC decoder is unavailable. */ }
   try {
     const Z = await getBarcodeLibrary(),
       hints = new Map();
