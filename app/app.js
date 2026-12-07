@@ -579,7 +579,7 @@ function rankCandidates(results, extract) {
 // Accept a fast result only if the entire numeric OCR output is one valid date.
 function numericDateCandidate(text) {
   const normalized = text.normalize('NFKC').trim().replace(/[。・]/g, '.');
-  const compact = normalized.replace(/\s*([.\/-])\s*/g, '$1').replace(/\.$/, '');
+  const compact = normalized.replace(/\s*([.\/-])\s*/g, '$1').replace(/[.\/-]$/, '');
   if (!/^(?:20\d{2}|\d{2})[.\/-]\d{1,2}(?:[.\/-]\d{1,2})?$|^20\d{4}(?:\d{2})?$/.test(compact)) return null;
   const dates = dateCandidates(compact);
   return dates.length === 1 ? dates[0] : null;
@@ -633,6 +633,19 @@ async function recognizeDeadline(worker, photo, active, progress, preprocess = e
   if (!second || !active()) return null;
   const corrected = numericDateCandidate(second.text);
   if (initial && corrected && initial.value === corrected.value && Math.max(first.confidence, second.confidence) >= 75) return finish(corrected);
+  // Dot-matrix dates can fail conventional OCR even with good contrast.
+  // Only run these additional passes when ordinary numeric OCR has not produced a plausible date.
+  if (!initial && !corrected) {
+    progress('点状の印字を補正して読み取り中…');
+    for (const rotation of [0, 270, 90]) {
+      const dotted = await Promise.resolve().then(() => preprocess(photo, 'dots', rotation)).catch(() => null);
+      if (!dotted || !active()) continue;
+      const dot = await read('numeric', '7', dotted);
+      if (!dot || !active()) return null;
+      const candidate = numericDateCandidate(dot.text);
+      if (candidate && dot.confidence >= 85) return finish(candidate);
+    }
+  }
   // Only difficult cases load Japanese OCR, so surrounding labels can distinguish expiry from manufacture dates.
   progress('読み取りにくい文字と印字を確認中…');
   await worker.reinitialize('jpn+eng', 1);
@@ -700,16 +713,45 @@ function adaptiveThreshold(gray, width, height) {
   }
   return result;
 }
-async function enhancePhoto(data, mode = 'contrast') {
+// Join nearby dark dots along horizontal and vertical strokes without changing the original photo.
+function bridgeDotStrokes(gray, width, height, gap = 3) {
+  const result = gray.slice();
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x;
+      if (gray[index] !== 0) continue;
+      for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [-1, 1]]) {
+        for (let distance = 2; distance <= gap + 1; distance++) {
+          const nx = x + dx * distance, ny = y + dy * distance;
+          if (nx < 0 || nx >= width || ny >= height) break;
+          if (gray[ny * width + nx] !== 0) continue;
+          for (let step = 1; step < distance; step++) result[(y + dy * step) * width + x + dx * step] = 0;
+          break;
+        }
+      }
+    }
+  }
+  return result;
+}
+async function enhancePhoto(data, mode = 'contrast', rotation = 0) {
   const img = new Image();
   img.src = data;
   await img.decode();
   const canvas = document.createElement('canvas');
   const scale = Math.min(2.4, 3000 / Math.max(img.naturalWidth, img.naturalHeight));
-  canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-  canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const width = Math.max(1, Math.round(img.naturalWidth * scale));
+  const height = Math.max(1, Math.round(img.naturalHeight * scale));
+  const sideways = rotation === 90 || rotation === 270;
+  canvas.width = sideways ? height : width;
+  canvas.height = sideways ? width : height;
   const c = canvas.getContext('2d', { willReadFrequently: true });
-  c.drawImage(img, 0, 0, canvas.width, canvas.height);
+  if (rotation) {
+    c.translate(canvas.width / 2, canvas.height / 2);
+    c.rotate(rotation * Math.PI / 180);
+    c.drawImage(img, -width / 2, -height / 2, width, height);
+  } else {
+    c.drawImage(img, 0, 0, width, height);
+  }
   const pixels = c.getImageData(0, 0, canvas.width, canvas.height);
   const p = pixels.data,
     gray = new Uint8Array(canvas.width * canvas.height);
@@ -718,7 +760,8 @@ async function enhancePhoto(data, mode = 'contrast') {
     gray[i] = Math.round(p[offset] * 0.299 + p[offset + 1] * 0.587 + p[offset + 2] * 0.114);
   }
   let output = stretchGrayscale(gray);
-  if (mode === 'adaptive') output = adaptiveThreshold(output, canvas.width, canvas.height);
+  if (mode === 'adaptive' || mode === 'dots') output = adaptiveThreshold(output, canvas.width, canvas.height);
+  if (mode === 'dots') output = bridgeDotStrokes(output, canvas.width, canvas.height, Math.min(5, Math.max(2, Math.round(Math.min(canvas.width, canvas.height) / 240))));
   for (let i = 0; i < output.length; i++) {
     p[i * 4] = p[i * 4 + 1] = p[i * 4 + 2] = output[i];
   }

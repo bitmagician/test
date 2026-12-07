@@ -220,3 +220,14 @@ console.log('8 numeric date recognition tests passed');
   result=await recognize(difficult,'image',()=>true,()=>{},async()=> 'enhanced');assert.equal(result.candidate.value,'2027-03-20');assert.equal(result.candidate.type,'消費期限');assert.equal(difficult.calls.some(c=>c[0]==='language'&&c[1]==='jpn+eng'),true);
   console.log('9 adaptive OCR pipeline tests passed');
 })().catch(error=>{console.error(error);process.exitCode=1});
+assert.deepEqual(Array.from(run('bridgeDotStrokes(new Uint8Array([0,255,255,0,255]),5,1,2)')),[0,0,0,0,255]);
+assert.deepEqual(Array.from(run('bridgeDotStrokes(new Uint8Array([0,255,255,255,0]),5,1,2)')),[0,255,255,255,0]);
+assert.equal(run("numericDateCandidate('2027.6.14 /').value"),'2027-06-14');
+(async()=>{
+  const recognize=run('recognizeDeadline');let attempts=[];
+  const outputs=[{text:'',confidence:0},{text:'',confidence:0},{text:'',confidence:0},{text:'2027.6.14 /',confidence:91}];
+  const worker={async setParameters(){},async recognize(){return {data:outputs.shift()}},async reinitialize(){throw Error('Japanese model should not load for a successful dot correction')}};
+  const result=await recognize(worker,'image',()=>true,()=>{},async(photo,mode,rotation)=>{attempts.push([mode,rotation]);return 'enhanced'});
+  assert.equal(result.candidate.value,'2027-06-14');assert.ok(attempts.some(([mode,rotation])=>mode==='dots'&&rotation===270));
+  console.log('5 dotted stamp tests passed');
+})().catch(error=>{console.error(error);process.exitCode=1});
