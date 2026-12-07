@@ -66,7 +66,9 @@ New-Item -ItemType Directory -Path $root | Out-Null
 # Only administrators and SYSTEM can write. LocalService needs read/execute only.
 & icacls $root /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)RX' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Could not secure service directory.' }
-foreach ($file in @('server.cjs','index.html','app.js','style.css')) { Copy-Item -LiteralPath (Join-Path $app $file) -Destination $root }
+foreach ($file in @('server.cjs','index.html','app.js','style.css','ocr_worker.py','ocr-requirements.txt')) { Copy-Item -LiteralPath (Join-Path $app $file) -Destination $root }
+. (Join-Path $PSScriptRoot 'ocr-runtime.ps1')
+New-FoodOcrRuntime (Join-Path $root 'ocr-runtime') (Join-Path $app 'ocr-requirements.txt')
 Copy-Item -LiteralPath $NodeExe -Destination (Join-Path $root 'node.exe')
 Copy-Item -LiteralPath $NgrokExe -Destination (Join-Path $root 'ngrok.exe')
 Copy-Item -LiteralPath $ConfigPath -Destination (Join-Path $root 'ngrok.yml')

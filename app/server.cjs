@@ -44,7 +44,69 @@ async function lookupProduct(code, res) {
     res.end(JSON.stringify({ error: 'product database unavailable' }));
   }
 }
+// Keep one local PaddleOCR worker alive so the model is loaded only once.
+const { spawn } = require('node:child_process');
+const readline = require('node:readline');
+let ocrWorker, activeOcr, ocrId = 0;
+function getOcrWorker() {
+  if (ocrWorker && !ocrWorker.killed) return ocrWorker;
+  const installed = path.join(__dirname, 'ocr-runtime', 'python.exe');
+  const local = path.join(process.env.LOCALAPPDATA || '', 'TabemonoOCR', 'Scripts', 'python.exe');
+  const python = process.env.OCR_PYTHON || (fs.existsSync(installed) ? installed : fs.existsSync(local) ? local : 'python');
+  const child = spawn(python, ['-u', path.join(__dirname, 'ocr_worker.py')], {
+    cwd: __dirname, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  ocrWorker = child;
+  const fail = () => {
+    if (ocrWorker === child) ocrWorker = null;
+    if (activeOcr?.child === child) { const job = activeOcr; activeOcr = null; clearTimeout(job.timer); job.reject(Error('OCR unavailable')); }
+  };
+  child.on('error', fail);
+  child.on('exit', fail);
+  child.stdin.on('error', fail);
+  readline.createInterface({ input: child.stdout }).on('line', line => {
+    try {
+      const result = JSON.parse(line);
+      if (!activeOcr || activeOcr.child !== child || result.id !== activeOcr.id) return;
+      const job = activeOcr; activeOcr = null; clearTimeout(job.timer);
+      if (result.error) job.reject(Error(result.error)); else job.resolve(result);
+    } catch { /* Ignore diagnostic lines. */ }
+  });
+  return child;
+}
+function runOcr(image) {
+  if (activeOcr) return Promise.reject(Error('OCR busy'));
+  const child = getOcrWorker();
+  return new Promise((resolve, reject) => {
+    const id = ++ocrId;
+    const timer = setTimeout(() => {
+      if (activeOcr?.id === id) { activeOcr = null; child.kill(); reject(Error('OCR timeout')); }
+    }, 20000);
+    activeOcr = { id, child, resolve, reject, timer };
+    child.stdin.write(JSON.stringify({ id, image }) + '\n');
+  });
+}
+const MAX_OCR_BODY = 6 * 1024 * 1024;
+async function handleOcr(req, res) {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  if (activeOcr) { res.writeHead(429); return res.end(JSON.stringify({ error: 'OCR busy' })); }
+  if (Number(req.headers['content-length'] || 0) > MAX_OCR_BODY) { res.writeHead(413); return res.end(JSON.stringify({ error: 'Image too large' })); }
+  if (!/^application\/json\b/i.test(req.headers['content-type'] || '')) { res.writeHead(415); return res.end(JSON.stringify({ error: 'JSON required' })); }
+  try {
+    let size = 0; const chunks = [];
+    for await (const chunk of req) { size += chunk.length; if (size > MAX_OCR_BODY) { res.writeHead(413); res.end(JSON.stringify({ error: 'Image too large' })); return; } chunks.push(chunk); }
+    const { image } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (typeof image !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(image)) { res.writeHead(400); return res.end(JSON.stringify({ error: 'Invalid image' })); }
+    const result = await runOcr(image);
+    res.end(JSON.stringify({ lines: result.lines, elapsedMs: result.elapsedMs }));
+  } catch (e) {
+    res.writeHead(e.message === 'OCR busy' ? 429 : 503);
+    res.end(JSON.stringify({ error: 'Local OCR unavailable' }));
+  }
+}
 const handler = (req, res) => {
+  if (req.method === 'POST' && req.url.split('?')[0] === '/api/ocr/date') return handleOcr(req, res);
   const productMatch = req.url
     .split('?')[0]
     .match(/^\/api\/product\/(\d{8}|\d{12}|\d{13}|\d{14})$/);

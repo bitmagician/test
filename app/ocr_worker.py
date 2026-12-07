@@ -1,0 +1,57 @@
+"""Local PaddleOCR (PP-OCRv6) inference worker; JSON lines via stdin/stdout."""
+import base64
+import json
+import os
+import sys
+import time
+import unicodedata
+import re
+
+os.environ.setdefault('OMP_NUM_THREADS', '2')
+import cv2
+import numpy as np
+from rapidocr import RapidOCR
+
+engine = RapidOCR()
+DATE_PATTERN = re.compile(r'(?<!\d)(?:20\d{2}|\d{2})\s*[.\-/年]\s*\d{1,2}(?:\s*[.\-/月]\s*\d{1,2})?(?!\d)|(?<!\d)20\d{4}(?:\d{2})?(?!\d)')
+
+def result_lines(output):
+    return [{'text': str(text), 'confidence': float(score)}
+            for text, score in zip(output.txts or (), output.scores or ())]
+
+def has_date(lines, confidence=0.88):
+    return any(line['confidence'] >= confidence and DATE_PATTERN.search(unicodedata.normalize('NFKC', line['text'])) for line in lines)
+
+def recognize(image):
+    # The camera guide frames a single horizontal line. The recognizer alone is considerably faster.
+    first = result_lines(engine(image, use_det=False, use_cls=False, use_rec=True))
+    if has_date(first, 0.90):
+        return first
+    # Detection isolates text from the rest of the package when the frame contains multiple lines.
+    detected = result_lines(engine(image, use_det=True, use_cls=False, use_rec=True))
+    if has_date(detected):
+        return detected + first
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    contrast = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+    enhanced = cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR)
+    corrected = result_lines(engine(enhanced, use_det=False, use_cls=False, use_rec=True))
+    return detected + first + corrected
+
+def process(job):
+    raw = base64.b64decode(job['image'], validate=True)
+    if len(raw) > 4 * 1024 * 1024:
+        raise ValueError('image too large')
+    image = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if image is None or image.shape[0] * image.shape[1] > 12000000:
+        raise ValueError('invalid image')
+    started = time.perf_counter()
+    return {'id': job['id'], 'lines': recognize(image), 'elapsedMs': round((time.perf_counter() - started) * 1000)}
+
+for line in sys.stdin:
+    job = None
+    try:
+        job = json.loads(line)
+        result = process(job)
+    except Exception:
+        result = {'id': job.get('id') if isinstance(job, dict) else None, 'error': 'OCR failed'}
+    print(json.dumps(result, ensure_ascii=True), flush=True)

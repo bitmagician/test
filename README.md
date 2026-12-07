@@ -1,12 +1,14 @@
 # 食品管理アプリ — たべもの帳
 
-バージョン 1.0.4。スマートフォン向けの食品在庫管理Webアプリです。
+バージョン 1.0.5。スマートフォン向けの食品在庫管理Webアプリです。
 
 ## 起動方法
 
 1. `setup/windows-service/install-service.cmd` を初回のみ実行して、Windowsサービスを登録・起動します。
 2. ブラウザーで `http://localhost:8000` を開きます。
 3. スマートフォンから利用する場合は、ngrok の HTTPS 公開URLを開きます。
+
+既にサービスが登録されている場合は、`setup/windows-service/update-service.cmd` を実行して新版を反映します。管理者権限が必要です。初回のOCR環境構築にはPythonとインターネット接続が必要です。
 
 サービスの起動は setup/windows-service/start-service.cmd、停止は setup/windows-service/stop-service.cmd を実行します。登録解除は setup/windows-service/uninstall-service.cmd を実行します。アプリ本体のソースコードは削除されません。
 
@@ -38,7 +40,7 @@
 ## データと利用上の注意
 
 - 在庫情報とバーコードの記憶はブラウザーのローカルストレージに、写真は IndexedDB に保存します。ブラウザーのデータを削除すると登録内容も消えます。
-- 写真は送信せず、照会に必要なバーコードのみ Open Food Facts に送ります。未登録の商品は食品名を手入力してください。
-- 期限OCRは Tesseract.js を使用します。初回の読み込みにインターネット接続が必要です。認識結果を現物と照合してください。
+- 期限の撮影画像は利用者のPC上のOCR処理に送信され、保存されません。外部の商品検索サービス Open Food Facts には照会用のバーコードだけを送ります。未登録の商品は食品名を手入力してください。
+- 期限OCRはPC上のPaddleOCRモデル（RapidOCR／PP-OCRv6）を優先し、利用できない場合はTesseract.jsで読み取ります。認識結果を現物と照合してください。
 - アプリを閉じている間の通知、端末間同期、クラウドバックアップは未対応です。
 - 商品データ出典：[Open Food Facts](https://world.openfoodfacts.org/)（ODbL）。

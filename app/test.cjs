@@ -225,9 +225,14 @@ assert.deepEqual(Array.from(run('bridgeDotStrokes(new Uint8Array([0,255,255,255,
 assert.equal(run("numericDateCandidate('2027.6.14 /').value"),'2027-06-14');
 (async()=>{
   const recognize=run('recognizeDeadline');let attempts=[];
-  const outputs=[{text:'',confidence:0},{text:'',confidence:0},{text:'',confidence:0},{text:'2027.6.14 /',confidence:91}];
+  const outputs=[{text:'',confidence:0},{text:'',confidence:0},{text:'2027.6.14 /',confidence:91}];
   const worker={async setParameters(){},async recognize(){return {data:outputs.shift()}},async reinitialize(){throw Error('Japanese model should not load for a successful dot correction')}};
   const result=await recognize(worker,'image',()=>true,()=>{},async(photo,mode,rotation)=>{attempts.push([mode,rotation]);return 'enhanced'});
-  assert.equal(result.candidate.value,'2027-06-14');assert.ok(attempts.some(([mode,rotation])=>mode==='dots'&&rotation===270));
+  assert.equal(result.candidate.value,'2027-06-14');assert.ok(attempts.some(([mode,rotation])=>mode==='dots'&&rotation===0));
   console.log('5 dotted stamp tests passed');
 })().catch(error=>{console.error(error);process.exitCode=1});
+assert.equal(run("choosePaddleDeadline([{text:'2027.6.14 /E',confidence:.92522}]).value"),'2027-06-14');
+assert.equal(run("choosePaddleDeadline([{text:'2027.03',confidence:.96}]).value"),'2027-03');
+assert.equal(run("choosePaddleDeadline([{text:'製造日 2027.03.15',confidence:.94},{text:'消費期限 2027.03.20',confidence:.91}]).value"),'2027-03-20');
+assert.equal(run("choosePaddleDeadline([{text:'2027.03.15',confidence:.91},{text:'2027.03.20',confidence:.95}])"),null);
+console.log('4 PaddleOCR result tests passed');

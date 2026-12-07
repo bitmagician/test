@@ -430,9 +430,24 @@ async function readDatePhoto(data) {
   $('dateCamera').disabled = true;
   $('scanStatus').textContent = '期限日の数字を読み取り中…';
   try {
-    const T = await loadOCR();
-    worker = await T.createWorker('eng', 1);
-    const result = await recognizeDeadline(worker, data, () => token === scanToken, message => { $('scanStatus').textContent = message; });
+    let result = null;
+    try {
+      const response = await fetch('/api/ocr/date', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:data.split(',')[1]}),signal:AbortSignal.timeout(22000)});
+      if (response.ok) {
+        const output = await response.json();
+        const candidate = choosePaddleDeadline(output.lines || []);
+        if (candidate) result = { candidate, texts: output.lines.map(line => line.text) };
+      }
+    } catch { /* If the PC OCR service is unavailable, use the browser fallback. */ }
+    if (token !== scanToken) return;
+    if (!result) {
+      $('scanStatus').textContent = '補助の文字認識で確認中…';
+      const T = await loadOCR();
+      worker = await T.createWorker('eng', 1);
+      result = await recognizeDeadline(worker, data, () => token === scanToken, message => {
+        $('scanStatus').textContent = message;
+      });
+    }
     if (!result || token !== scanToken) return;
     $('ocrText').textContent = result.texts.join('\n\n');
     $('ocrDetails').hidden = false;
@@ -584,6 +599,21 @@ function numericDateCandidate(text) {
   const dates = dateCandidates(compact);
   return dates.length === 1 ? dates[0] : null;
 }
+// PaddleOCR detects date text and lot codes separately; only accept an unambiguous valid date.
+function choosePaddleDeadline(lines) {
+  const text = lines.filter(line => typeof line.text === 'string' && line.confidence >= 0.55).map(line => line.text).join('\n');
+  const explicit = dateCandidates(text).filter(c => c.score >= 100);
+  const explicitDates = new Map(explicit.map(c => [c.value, c]));
+  if (explicitDates.size === 1) return [...explicitDates.values()][0];
+  if (explicitDates.size > 1) return null;
+  const found = new Map();
+  for (const line of lines) {
+    if (typeof line.text !== 'string' || line.confidence < 0.80) continue;
+    for (const date of dateCandidates(line.text)) found.set(date.value, date);
+  }
+  if (found.size === 1) return [...found.values()][0];
+  return null;
+}
 function chooseDeadline(results) {
   const labeled = rankCandidates(results.filter(r => r.kind === 'label').map(r => r.text), dateCandidates);
   const explicit = labeled.filter(c => c.score >= 100);
@@ -637,7 +667,7 @@ async function recognizeDeadline(worker, photo, active, progress, preprocess = e
   // Only run these additional passes when ordinary numeric OCR has not produced a plausible date.
   if (!initial && !corrected) {
     progress('点状の印字を補正して読み取り中…');
-    for (const rotation of [0, 270, 90]) {
+    for (const rotation of [0]) {
       const dotted = await Promise.resolve().then(() => preprocess(photo, 'dots', rotation)).catch(() => null);
       if (!dotted || !active()) continue;
       const dot = await read('numeric', '7', dotted);
