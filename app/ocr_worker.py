@@ -38,26 +38,74 @@ def has_date(lines, confidence=0.88):
     return any(line['confidence'] >= confidence and valid_date_pattern(line['text']) for line in lines)
 
 def valid_date_pattern(text):
+    return bool(date_keys(text))
+
+def date_keys(text):
     text = unicodedata.normalize('NFKC', text)
     text = re.sub(r'(?<=\d)\s*[。・·:‐‑–—−]\s*(?=\d)', '.', text)
     text = re.sub(r'(?<![\d.\-/])(20\d{2}|\d{2})[ \t]+(\d{1,2})[ \t]+(\d{1,2})(?!\d)', r'\1.\2.\3', text)
     text = re.sub(r'(?<!\d)(20\d{2})[ \t]+(\d{4})(?!\d)', r'\1\2', text)
     text = re.sub(r'(?<!\d)(20\d{2})[ \t]+(0?[1-9]|1[0-2])(?![\d.\-/])', r'\1.\2', text)
     matches = list(DAY_PATTERN.finditer(text))
+    keys = set()
     if matches:
         for match in matches:
             year, month, day = match.groups()[:3] if match.group(1) else match.groups()[3:]
             try:
-                date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
-                return True
+                value = date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day))
+                keys.add(value.isoformat())
             except ValueError:
                 continue
-        return False
+        return keys
     for match in MONTH_PATTERN.finditer(text):
         year, month = match.groups()[:2] if match.group(1) else match.groups()[2:]
         if 1 <= int(month) <= 12:
-            return True
-    return False
+            value = int(year) + (2000 if len(year) == 2 else 0)
+            keys.add(f'{value:04d}-{int(month):02d}')
+    return keys
+
+def crop_text_region(image, box, trim):
+    x0, y0 = np.floor(np.min(box, axis=0)).astype(int)
+    x1, y1 = np.ceil(np.max(box, axis=0)).astype(int)
+    height = y1 - y0
+    if height < 8 or x1 - x0 < 12:
+        return None
+    horizontal_pad = max(2, round(height * 0.04))
+    vertical_trim = round(height * trim)
+    crop = image[max(0, y0 + vertical_trim):min(image.shape[0], y1 - vertical_trim),
+                 max(0, x0 - horizontal_pad):min(image.shape[1], x1 + horizontal_pad)]
+    if not crop.size:
+        return None
+    # Keep original captured pixels and enlarge only the detected text region.
+    scale = max(1.0, min(4.0, 128 / crop.shape[0]))
+    return cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1 else crop
+
+def refine_distant_regions(image, output):
+    lines = result_lines(output)
+    boxes = getattr(output, 'boxes', None)
+    if boxes is None or len(boxes) != len(lines):
+        return lines
+    # Numeric-looking text boxes are more likely to be dates than surrounding package descriptions.
+    ranked = sorted(range(len(lines)), key=lambda i: (sum(c.isdigit() for c in lines[i]['text']), lines[i]['confidence']), reverse=True)
+    for index in ranked[:3]:
+        box = boxes[index]
+        if np.ptp(box[:, 0]) >= image.shape[1] * .65 and np.ptp(box[:, 1]) >= image.shape[0] * .5:
+            continue
+        variants = []
+        for trim in (.13, .22):
+            crop = crop_text_region(image, box, trim)
+            if crop is not None:
+                variants += result_lines(engine(crop, use_det=False, use_cls=False, use_rec=True))
+        if len(variants) == 2:
+            first, second = (date_keys(line['text']) for line in variants)
+            if len(first) == 1 and first == second and min(line['confidence'] for line in variants) >= .80:
+                # Two independently cropped reads confirmed the same date; replace the less precise detection.
+                refined = max(variants, key=lambda line: line['confidence']).copy()
+                label = re.search(r'賞味期限|消費期限|製造日|加工日|包装日', lines[index]['text'])
+                if label and label.group() not in refined['text']:
+                    refined['text'] = label.group() + ' ' + refined['text']
+                lines[index] = refined
+    return lines
 
 def recognize(image):
     # The camera guide frames a single horizontal line. The recognizer alone is considerably faster.
@@ -65,7 +113,8 @@ def recognize(image):
     if has_date(first, 0.90):
         return first
     # Detection isolates text from the rest of the package when the frame contains multiple lines.
-    detected = result_lines(engine(image, use_det=True, use_cls=False, use_rec=True))
+    detection = engine(image, use_det=True, use_cls=False, use_rec=True, box_thresh=.30, unclip_ratio=1.8)
+    detected = refine_distant_regions(image, detection)
     if has_date(detected):
         return detected + first
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)

@@ -393,7 +393,7 @@ async function startCamera(side) {
       side === 'barcode'
         ? 'バーコードを枠に合わせると自動で読み取ります。'
         : side === 'date'
-          ? '期限日の数字を枠に合わせると自動で読み取ります。'
+          ? '期限日が枠内にあれば、位置を探して自動で読み取ります。'
           : 'この映像の向きのまま撮影します。';
     $('cameraCapture').disabled = false;
     if (side !== 'photos') startAutoScan(side, request);
@@ -520,7 +520,7 @@ function startAutoScan(mode, request) {
     const lines = output.lines || [];
     const candidate = choosePaddleDeadline(lines);
     if (!candidate) {
-      $('cameraStatus').textContent = '期限日の数字を枠に合わせて、ピントを合わせてください。';
+      $('cameraStatus').textContent = '枠内から期限日を探しています。ピントを合わせてください。';
       return null;
     }
     const strong = candidate.precision === 'day' && candidate.confidence >= 0.95;
