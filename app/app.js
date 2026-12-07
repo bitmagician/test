@@ -339,8 +339,14 @@ $('photoFiles').onchange = async (event) => {
 // --- カメラ制御・撮影範囲 ---
 let cameraStream = null,
   cameraSide = null,
-  cameraRequest = 0;
+  cameraRequest = 0,
+  autoScanController = null;
+function stopAutoScan() {
+  autoScanController?.abort();
+  autoScanController = null;
+}
 function stopCamera() {
+  stopAutoScan();
   cameraRequest++;
   if (cameraStream) cameraStream.getTracks().forEach((t) => t.stop());
   cameraStream = null;
@@ -362,8 +368,7 @@ async function startCamera(side) {
   $('cameraTitle').textContent =
     side === 'barcode' ? 'バーコード読み取り' : side === 'date' ? '期限日読み取り' : 'カメラ撮影';
   $('cameraStatus').textContent = 'カメラを準備しています…';
-  $('cameraCapture').textContent =
-    side === 'barcode' ? '▥ 撮影して検索' : side === 'date' ? '📷 撮影して読み取る' : '📷 撮影する';
+  $('cameraCapture').textContent = side === 'photos' ? '📷 撮影する' : '手動で読み取る（補助）';
   dialog.showModal();
   try {
     if (!navigator.mediaDevices?.getUserMedia)
@@ -386,11 +391,12 @@ async function startCamera(side) {
     if (request !== cameraRequest) return;
     $('cameraStatus').textContent =
       side === 'barcode'
-        ? 'バーコード全体を横長の枠に合わせてください。'
+        ? 'バーコードを枠に合わせると自動で読み取ります。'
         : side === 'date'
-          ? '期限日の数字が横長の枠に入るように合わせてください。'
+          ? '期限日の数字を枠に合わせると自動で読み取ります。'
           : 'この映像の向きのまま撮影します。';
     $('cameraCapture').disabled = false;
+    if (side !== 'photos') startAutoScan(side, request);
   } catch {
     if (request === cameraRequest) {
       stopCamera();
@@ -425,7 +431,7 @@ function captureGuidedFrame(video, frame) {
   return canvas.toDataURL('image/jpeg', 0.96);
 }
 // Send exactly the captured JPEG bytes. Base64 JSON was about 33% larger over ngrok.
-async function requestLocalOcr(kind, data, timeout) {
+async function requestLocalOcr(kind, data, timeout, cancelSignal) {
   const [header, encoded] = data.split(',', 2);
   const mime = header.match(/^data:([^;]+);base64$/)?.[1] || 'image/jpeg';
   const decoded = atob(encoded);
@@ -435,16 +441,102 @@ async function requestLocalOcr(kind, data, timeout) {
     method: 'POST',
     headers: { 'Content-Type': mime },
     body: bytes,
-    signal: AbortSignal.timeout(timeout),
+    signal:
+      cancelSignal && AbortSignal.any
+        ? AbortSignal.any([cancelSignal, AbortSignal.timeout(timeout)])
+        : cancelSignal || AbortSignal.timeout(timeout),
   });
   // Compatibility with an older running server during an update.
   if (response.status === 415) {
     return fetch(`/api/ocr/${kind}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ image: encoded }), signal: AbortSignal.timeout(timeout),
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image: encoded }),
+      signal:
+        cancelSignal && AbortSignal.any
+          ? AbortSignal.any([cancelSignal, AbortSignal.timeout(timeout)])
+          : cancelSignal || AbortSignal.timeout(timeout),
     });
   }
   return response;
+}
+// Scan only one frame at a time, with a short pause between frames. Dates need two matching reads.
+async function scanLiveFrames({ active, capture, recognize, accept, pause, required = 1 }) {
+  let previous = null,
+    matches = 0;
+  while (active()) {
+    let result = null;
+    try {
+      result = await recognize(capture());
+    } catch {
+      /* Try the next frame. */
+    }
+    if (!active()) return;
+    if (result) {
+      if (result.key === previous?.key) matches++;
+      else matches = 1;
+      previous = result;
+      if (matches >= required) {
+        accept(result);
+        return;
+      }
+    } else {
+      previous = null;
+      matches = 0;
+    }
+    await pause();
+  }
+}
+function startAutoScan(mode, request) {
+  stopAutoScan();
+  const controller = new AbortController();
+  autoScanController = controller;
+  const active = () =>
+    request === cameraRequest && !controller.signal.aborted && $('cameraDialog').open;
+  const capture = () => captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
+  const recognize = async (data) => {
+    const response = await requestLocalOcr(
+      mode === 'barcode' ? 'barcode' : 'date',
+      data,
+      6500,
+      controller.signal,
+    );
+    if (!response.ok || !active()) return null;
+    const output = await response.json();
+    if (mode === 'barcode') {
+      const codes = [...new Set((output.codes || []).filter(validBarcode))];
+      return codes.length ? { key: codes.sort().join(','), codes } : null;
+    }
+    const lines = output.lines || [];
+    const candidate = choosePaddleDeadline(lines);
+    if (!candidate) return null;
+    return { key: candidate.value, candidate, texts: lines.map((line) => line.text) };
+  };
+  const accept = (result) => {
+    if (!active()) return;
+    closeCamera();
+    if (mode === 'barcode') chooseBarcodes(result.codes);
+    else {
+      applyDateCandidate(result.candidate);
+      if (result.candidate.score >= 100) $('type').value = result.candidate.type;
+      $('ocrText').textContent = result.texts.join('\n\n');
+      $('ocrDetails').hidden = false;
+      $('scanStatus').textContent = '期限日を自動で読み取りました。現物と照合してください。';
+    }
+  };
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 550));
+  // Let autofocus settle before the first full-quality frame is sent.
+  setTimeout(() => {
+    if (active())
+      scanLiveFrames({
+        active,
+        capture,
+        recognize,
+        accept,
+        pause,
+        required: mode === 'date' ? 2 : 1,
+      });
+  }, 350);
 }
 async function readDatePhoto(data) {
   const token = ++scanToken;
@@ -458,17 +550,24 @@ async function readDatePhoto(data) {
       if (response.ok) {
         const output = await response.json();
         const candidate = choosePaddleDeadline(output.lines || []);
-        if (candidate) result = { candidate, texts: output.lines.map(line => line.text) };
+        if (candidate) result = { candidate, texts: output.lines.map((line) => line.text) };
       }
-    } catch { /* If the PC OCR service is unavailable, use the browser fallback. */ }
+    } catch {
+      /* If the PC OCR service is unavailable, use the browser fallback. */
+    }
     if (token !== scanToken) return;
     if (!result) {
       $('scanStatus').textContent = '補助の文字認識で確認中…';
       const T = await loadOCR();
       worker = await T.createWorker('eng', 1);
-      result = await recognizeDeadline(worker, data, () => token === scanToken, message => {
-        $('scanStatus').textContent = message;
-      });
+      result = await recognizeDeadline(
+        worker,
+        data,
+        () => token === scanToken,
+        (message) => {
+          $('scanStatus').textContent = message;
+        },
+      );
     }
     if (!result || token !== scanToken) return;
     $('ocrText').textContent = result.texts.join('\n\n');
@@ -478,10 +577,13 @@ async function readDatePhoto(data) {
       if (result.candidate.score >= 100) $('type').value = result.candidate.type;
       $('scanStatus').textContent = '期限日を読み取りました。現物と照合してください。';
     } else {
-      $('scanStatus').textContent = '期限日を確定できませんでした。もう一度撮影するか、手入力してください。';
+      $('scanStatus').textContent =
+        '期限日を確定できませんでした。もう一度撮影するか、手入力してください。';
     }
   } catch {
-    if (token === scanToken) $('scanStatus').textContent = '期限日の読み取りに失敗しました。再撮影または手入力してください。';
+    if (token === scanToken)
+      $('scanStatus').textContent =
+        '期限日の読み取りに失敗しました。再撮影または手入力してください。';
   } finally {
     if (worker) await worker.terminate().catch(() => {});
     if (token === scanToken) $('dateCamera').disabled = false;
@@ -492,6 +594,7 @@ $('barcodeCamera').onclick = () => startCamera('barcode');
 $('dateCamera').onclick = () => startCamera('date');
 $('cameraCapture').onclick = async () => {
   if (!cameraSide) return;
+  stopAutoScan();
   try {
     const mode = cameraSide,
       data =
@@ -615,37 +718,47 @@ function rankCandidates(results, extract) {
 }
 // Accept a fast result only if the entire numeric OCR output is one valid date.
 function numericDateCandidate(text) {
-  const normalized = text.normalize('NFKC').trim().replace(/[。・]/g, '.');
+  const normalized = text
+    .normalize('NFKC')
+    .trim()
+    .replace(/[。・]/g, '.');
   const compact = normalized.replace(/\s*([.\/-])\s*/g, '$1').replace(/[.\/-]$/, '');
-  if (!/^(?:20\d{2}|\d{2})[.\/-]\d{1,2}(?:[.\/-]\d{1,2})?$|^20\d{4}(?:\d{2})?$/.test(compact)) return null;
+  if (!/^(?:20\d{2}|\d{2})[.\/-]\d{1,2}(?:[.\/-]\d{1,2})?$|^20\d{4}(?:\d{2})?$/.test(compact))
+    return null;
   const dates = dateCandidates(compact);
   return dates.length === 1 ? dates[0] : null;
 }
 // PaddleOCR detects date text and lot codes separately; only accept an unambiguous valid date.
 function choosePaddleDeadline(lines) {
-  const text = lines.filter(line => typeof line.text === 'string' && line.confidence >= 0.55).map(line => line.text).join('\n');
-  const explicit = dateCandidates(text).filter(c => c.score >= 100);
-  const explicitDates = new Map(explicit.map(c => [c.value, c]));
+  const text = lines
+    .filter((line) => typeof line.text === 'string' && line.confidence >= 0.55)
+    .map((line) => line.text)
+    .join('\n');
+  const explicit = dateCandidates(text).filter((c) => c.score >= 100);
+  const explicitDates = new Map(explicit.map((c) => [c.value, c]));
   if (explicitDates.size === 1) return [...explicitDates.values()][0];
   if (explicitDates.size > 1) return null;
   const found = new Map();
   for (const line of lines) {
-    if (typeof line.text !== 'string' || line.confidence < 0.80) continue;
+    if (typeof line.text !== 'string' || line.confidence < 0.8) continue;
     for (const date of dateCandidates(line.text)) found.set(date.value, date);
   }
   if (found.size === 1) return [...found.values()][0];
   return null;
 }
 function chooseDeadline(results) {
-  const labeled = rankCandidates(results.filter(r => r.kind === 'label').map(r => r.text), dateCandidates);
-  const explicit = labeled.filter(c => c.score >= 100);
+  const labeled = rankCandidates(
+    results.filter((r) => r.kind === 'label').map((r) => r.text),
+    dateCandidates,
+  );
+  const explicit = labeled.filter((c) => c.score >= 100);
   if (explicit.length) {
     if (explicit.length === 1 || explicit[0].votes > explicit[1].votes) return explicit[0];
     return null;
   }
   // If Japanese OCR found a manufacturing date, never re-use that value just because a numeric pass read it.
   const blocked = new Set();
-  for (const r of results.filter(r => r.kind === 'label')) {
+  for (const r of results.filter((r) => r.kind === 'label')) {
     for (const line of r.text.split(/\r?\n/)) {
       if (/製造\s*日|加工\s*日|包装\s*日/.test(line)) {
         const raw = line.replace(/製造\s*日|加工\s*日|包装\s*日/g, '');
@@ -655,12 +768,22 @@ function chooseDeadline(results) {
   }
   const votes = new Map();
   for (const result of results) {
-    const dates = result.kind === 'numeric' ? [numericDateCandidate(result.text)].filter(Boolean) : dateCandidates(result.text);
+    const dates =
+      result.kind === 'numeric'
+        ? [numericDateCandidate(result.text)].filter(Boolean)
+        : dateCandidates(result.text);
     if (dates.length !== 1 || blocked.has(dates[0].value)) continue;
-    const date = dates[0], previous = votes.get(date.value);
-    votes.set(date.value, { candidate: date, count: (previous?.count || 0) + 1, confidence: Math.max(previous?.confidence || 0, result.confidence || 0) });
+    const date = dates[0],
+      previous = votes.get(date.value);
+    votes.set(date.value, {
+      candidate: date,
+      count: (previous?.count || 0) + 1,
+      confidence: Math.max(previous?.confidence || 0, result.confidence || 0),
+    });
   }
-  const ranked = [...votes.values()].sort((a, b) => b.count - a.count || b.confidence - a.confidence);
+  const ranked = [...votes.values()].sort(
+    (a, b) => b.count - a.count || b.confidence - a.confidence,
+  );
   if (!ranked.length || (ranked.length > 1 && ranked[0].count === ranked[1].count)) return null;
   return ranked[0].count >= 2 || ranked[0].confidence >= 80 ? ranked[0].candidate : null;
 }
@@ -668,29 +791,43 @@ async function recognizeDeadline(worker, photo, active, progress, preprocess = e
   const results = [];
   const read = async (kind, mode, image) => {
     if (!active()) return null;
-    await worker.setParameters({ tessedit_pageseg_mode: mode, tessedit_char_whitelist: kind === 'numeric' ? '0123456789./- ' : '', preserve_interword_spaces: '1' });
+    await worker.setParameters({
+      tessedit_pageseg_mode: mode,
+      tessedit_char_whitelist: kind === 'numeric' ? '0123456789./- ' : '',
+      preserve_interword_spaces: '1',
+    });
     const { data } = await worker.recognize(image);
     const result = { kind, text: data.text || '', confidence: Number(data.confidence) || 0 };
     results.push(result);
     return result;
   };
-  const finish = candidate => ({ candidate, texts: results.map(r => r.text) });
+  const finish = (candidate) => ({ candidate, texts: results.map((r) => r.text) });
   const first = await read('numeric', '7', photo);
   if (!first || !active()) return null;
   const initial = numericDateCandidate(first.text);
   if (initial && first.confidence >= 92) return finish(initial);
   progress('数字を補正して読み取り中…');
-  const contrast = await Promise.resolve().then(() => preprocess(photo, 'contrast')).catch(() => photo);
+  const contrast = await Promise.resolve()
+    .then(() => preprocess(photo, 'contrast'))
+    .catch(() => photo);
   const second = await read('numeric', '6', contrast);
   if (!second || !active()) return null;
   const corrected = numericDateCandidate(second.text);
-  if (initial && corrected && initial.value === corrected.value && Math.max(first.confidence, second.confidence) >= 75) return finish(corrected);
+  if (
+    initial &&
+    corrected &&
+    initial.value === corrected.value &&
+    Math.max(first.confidence, second.confidence) >= 75
+  )
+    return finish(corrected);
   // Dot-matrix dates can fail conventional OCR even with good contrast.
   // Only run these additional passes when ordinary numeric OCR has not produced a plausible date.
   if (!initial && !corrected) {
     progress('点状の印字を補正して読み取り中…');
     for (const rotation of [0]) {
-      const dotted = await Promise.resolve().then(() => preprocess(photo, 'dots', rotation)).catch(() => null);
+      const dotted = await Promise.resolve()
+        .then(() => preprocess(photo, 'dots', rotation))
+        .catch(() => null);
       if (!dotted || !active()) continue;
       const dot = await read('numeric', '7', dotted);
       if (!dot || !active()) return null;
@@ -703,9 +840,11 @@ async function recognizeDeadline(worker, photo, active, progress, preprocess = e
   await worker.reinitialize('jpn+eng', 1);
   const label = await read('label', '11', contrast);
   if (!label || !active()) return null;
-  const labeledDates = dateCandidates(label.text).filter(c => c.score >= 100);
+  const labeledDates = dateCandidates(label.text).filter((c) => c.score >= 100);
   if (labeledDates.length === 1 && label.confidence >= 75) return finish(labeledDates[0]);
-  const adaptive = await Promise.resolve().then(() => preprocess(photo, 'adaptive')).catch(() => photo);
+  const adaptive = await Promise.resolve()
+    .then(() => preprocess(photo, 'adaptive'))
+    .catch(() => photo);
   await read('label', '6', adaptive);
   if (!active()) return null;
   return finish(chooseDeadline(results));
@@ -772,12 +911,19 @@ function bridgeDotStrokes(gray, width, height, gap = 3) {
     for (let x = 0; x < width; x++) {
       const index = y * width + x;
       if (gray[index] !== 0) continue;
-      for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [-1, 1]]) {
+      for (const [dx, dy] of [
+        [1, 0],
+        [0, 1],
+        [1, 1],
+        [-1, 1],
+      ]) {
         for (let distance = 2; distance <= gap + 1; distance++) {
-          const nx = x + dx * distance, ny = y + dy * distance;
+          const nx = x + dx * distance,
+            ny = y + dy * distance;
           if (nx < 0 || nx >= width || ny >= height) break;
           if (gray[ny * width + nx] !== 0) continue;
-          for (let step = 1; step < distance; step++) result[(y + dy * step) * width + x + dx * step] = 0;
+          for (let step = 1; step < distance; step++)
+            result[(y + dy * step) * width + x + dx * step] = 0;
           break;
         }
       }
@@ -799,7 +945,7 @@ async function enhancePhoto(data, mode = 'contrast', rotation = 0) {
   const c = canvas.getContext('2d', { willReadFrequently: true });
   if (rotation) {
     c.translate(canvas.width / 2, canvas.height / 2);
-    c.rotate(rotation * Math.PI / 180);
+    c.rotate((rotation * Math.PI) / 180);
     c.drawImage(img, -width / 2, -height / 2, width, height);
   } else {
     c.drawImage(img, 0, 0, width, height);
@@ -812,8 +958,15 @@ async function enhancePhoto(data, mode = 'contrast', rotation = 0) {
     gray[i] = Math.round(p[offset] * 0.299 + p[offset + 1] * 0.587 + p[offset + 2] * 0.114);
   }
   let output = stretchGrayscale(gray);
-  if (mode === 'adaptive' || mode === 'dots') output = adaptiveThreshold(output, canvas.width, canvas.height);
-  if (mode === 'dots') output = bridgeDotStrokes(output, canvas.width, canvas.height, Math.min(5, Math.max(2, Math.round(Math.min(canvas.width, canvas.height) / 240))));
+  if (mode === 'adaptive' || mode === 'dots')
+    output = adaptiveThreshold(output, canvas.width, canvas.height);
+  if (mode === 'dots')
+    output = bridgeDotStrokes(
+      output,
+      canvas.width,
+      canvas.height,
+      Math.min(5, Math.max(2, Math.round(Math.min(canvas.width, canvas.height) / 240))),
+    );
   for (let i = 0; i < output.length; i++) {
     p[i * 4] = p[i * 4 + 1] = p[i * 4 + 2] = output[i];
   }
@@ -1230,7 +1383,9 @@ async function detectPhotoBarcode(data) {
       const matches = [...new Set((output.codes || []).filter(validBarcode))];
       if (matches.length) return matches;
     }
-  } catch { /* Use the browser ZXing fallback if the local PC decoder is unavailable. */ }
+  } catch {
+    /* Use the browser ZXing fallback if the local PC decoder is unavailable. */
+  }
   try {
     const Z = await getBarcodeLibrary(),
       hints = new Map();

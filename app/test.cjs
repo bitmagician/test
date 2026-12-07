@@ -199,51 +199,250 @@ run('setQuantity(999)');
 assert.equal(quantityFields.quantityPlus.disabled, true);
 console.log('7 quantity stepper tests passed');
 // Numeric recognition rejects extra numbers and invalid dates rather than guessing.
-assert.equal(run("numericDateCandidate('２０２７ . ０３ . １５').value"),'2027-03-15');
-assert.equal(run("numericDateCandidate('2027.03').value"),'2027-03');
-assert.equal(run("numericDateCandidate('2027.02.30')"),null);
-assert.equal(run("numericDateCandidate('2027.03.15 1234')"),null);
-assert.equal(run("numericDateCandidate('2027.03.15\\n2027.03.20')"),null);
-assert.equal(run("chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:80},{kind:'numeric',text:'2027.03.20',confidence:80}])"),null);
-assert.equal(run("chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:85},{kind:'label',text:'製造日 2027.03.15',confidence:90}])"),null);
-assert.equal(run("chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:85},{kind:'label',text:'消費期限 2027.03.20',confidence:90}]).value"),'2027-03-20');
+assert.equal(run("numericDateCandidate('２０２７ . ０３ . １５').value"), '2027-03-15');
+assert.equal(run("numericDateCandidate('2027.03').value"), '2027-03');
+assert.equal(run("numericDateCandidate('2027.02.30')"), null);
+assert.equal(run("numericDateCandidate('2027.03.15 1234')"), null);
+assert.equal(run("numericDateCandidate('2027.03.15\\n2027.03.20')"), null);
+assert.equal(
+  run(
+    "chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:80},{kind:'numeric',text:'2027.03.20',confidence:80}])",
+  ),
+  null,
+);
+assert.equal(
+  run(
+    "chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:85},{kind:'label',text:'製造日 2027.03.15',confidence:90}])",
+  ),
+  null,
+);
+assert.equal(
+  run(
+    "chooseDeadline([{kind:'numeric',text:'2027.03.15',confidence:85},{kind:'label',text:'消費期限 2027.03.20',confidence:90}]).value",
+  ),
+  '2027-03-20',
+);
 console.log('8 numeric date recognition tests passed');
-(async()=>{
-  const makeWorker=outputs=>{const calls=[];return {calls,async setParameters(p){calls.push(['parameters',p.tessedit_char_whitelist])},async recognize(){calls.push(['recognize']);return {data:outputs.shift()}},async reinitialize(lang){calls.push(['language',lang])}}};
-  const recognize=run('recognizeDeadline');
-  const first=makeWorker([{text:'2027.03.15',confidence:96}]);let prep=0;
-  let result=await recognize(first,'image',()=>true,()=>{},async()=>{prep++;return 'enhanced'});
-  assert.equal(result.candidate.value,'2027-03-15');assert.equal(prep,0);assert.equal(first.calls.filter(c=>c[0]==='recognize').length,1);assert.equal(first.calls.some(c=>c[0]==='language'),false);
-  const second=makeWorker([{text:'2027.03.15',confidence:78},{text:'2027.03.15',confidence:91}]);
-  result=await recognize(second,'image',()=>true,()=>{},async()=> 'enhanced');assert.equal(result.candidate.value,'2027-03-15');assert.equal(second.calls.filter(c=>c[0]==='recognize').length,2);
-  const difficult=makeWorker([{text:'2027.03.15',confidence:70},{text:'2027.03.20',confidence:76},{text:'消費期限 2027.03.20',confidence:90}]);
-  result=await recognize(difficult,'image',()=>true,()=>{},async()=> 'enhanced');assert.equal(result.candidate.value,'2027-03-20');assert.equal(result.candidate.type,'消費期限');assert.equal(difficult.calls.some(c=>c[0]==='language'&&c[1]==='jpn+eng'),true);
+(async () => {
+  const makeWorker = (outputs) => {
+    const calls = [];
+    return {
+      calls,
+      async setParameters(p) {
+        calls.push(['parameters', p.tessedit_char_whitelist]);
+      },
+      async recognize() {
+        calls.push(['recognize']);
+        return { data: outputs.shift() };
+      },
+      async reinitialize(lang) {
+        calls.push(['language', lang]);
+      },
+    };
+  };
+  const recognize = run('recognizeDeadline');
+  const first = makeWorker([{ text: '2027.03.15', confidence: 96 }]);
+  let prep = 0;
+  let result = await recognize(
+    first,
+    'image',
+    () => true,
+    () => {},
+    async () => {
+      prep++;
+      return 'enhanced';
+    },
+  );
+  assert.equal(result.candidate.value, '2027-03-15');
+  assert.equal(prep, 0);
+  assert.equal(first.calls.filter((c) => c[0] === 'recognize').length, 1);
+  assert.equal(
+    first.calls.some((c) => c[0] === 'language'),
+    false,
+  );
+  const second = makeWorker([
+    { text: '2027.03.15', confidence: 78 },
+    { text: '2027.03.15', confidence: 91 },
+  ]);
+  result = await recognize(
+    second,
+    'image',
+    () => true,
+    () => {},
+    async () => 'enhanced',
+  );
+  assert.equal(result.candidate.value, '2027-03-15');
+  assert.equal(second.calls.filter((c) => c[0] === 'recognize').length, 2);
+  const difficult = makeWorker([
+    { text: '2027.03.15', confidence: 70 },
+    { text: '2027.03.20', confidence: 76 },
+    { text: '消費期限 2027.03.20', confidence: 90 },
+  ]);
+  result = await recognize(
+    difficult,
+    'image',
+    () => true,
+    () => {},
+    async () => 'enhanced',
+  );
+  assert.equal(result.candidate.value, '2027-03-20');
+  assert.equal(result.candidate.type, '消費期限');
+  assert.equal(
+    difficult.calls.some((c) => c[0] === 'language' && c[1] === 'jpn+eng'),
+    true,
+  );
   console.log('9 adaptive OCR pipeline tests passed');
-})().catch(error=>{console.error(error);process.exitCode=1});
-assert.deepEqual(Array.from(run('bridgeDotStrokes(new Uint8Array([0,255,255,0,255]),5,1,2)')),[0,0,0,0,255]);
-assert.deepEqual(Array.from(run('bridgeDotStrokes(new Uint8Array([0,255,255,255,0]),5,1,2)')),[0,255,255,255,0]);
-assert.equal(run("numericDateCandidate('2027.6.14 /').value"),'2027-06-14');
-(async()=>{
-  const recognize=run('recognizeDeadline');let attempts=[];
-  const outputs=[{text:'',confidence:0},{text:'',confidence:0},{text:'2027.6.14 /',confidence:91}];
-  const worker={async setParameters(){},async recognize(){return {data:outputs.shift()}},async reinitialize(){throw Error('Japanese model should not load for a successful dot correction')}};
-  const result=await recognize(worker,'image',()=>true,()=>{},async(photo,mode,rotation)=>{attempts.push([mode,rotation]);return 'enhanced'});
-  assert.equal(result.candidate.value,'2027-06-14');assert.ok(attempts.some(([mode,rotation])=>mode==='dots'&&rotation===0));
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+assert.deepEqual(
+  Array.from(run('bridgeDotStrokes(new Uint8Array([0,255,255,0,255]),5,1,2)')),
+  [0, 0, 0, 0, 255],
+);
+assert.deepEqual(
+  Array.from(run('bridgeDotStrokes(new Uint8Array([0,255,255,255,0]),5,1,2)')),
+  [0, 255, 255, 255, 0],
+);
+assert.equal(run("numericDateCandidate('2027.6.14 /').value"), '2027-06-14');
+(async () => {
+  const recognize = run('recognizeDeadline');
+  let attempts = [];
+  const outputs = [
+    { text: '', confidence: 0 },
+    { text: '', confidence: 0 },
+    { text: '2027.6.14 /', confidence: 91 },
+  ];
+  const worker = {
+    async setParameters() {},
+    async recognize() {
+      return { data: outputs.shift() };
+    },
+    async reinitialize() {
+      throw Error('Japanese model should not load for a successful dot correction');
+    },
+  };
+  const result = await recognize(
+    worker,
+    'image',
+    () => true,
+    () => {},
+    async (photo, mode, rotation) => {
+      attempts.push([mode, rotation]);
+      return 'enhanced';
+    },
+  );
+  assert.equal(result.candidate.value, '2027-06-14');
+  assert.ok(attempts.some(([mode, rotation]) => mode === 'dots' && rotation === 0));
   console.log('5 dotted stamp tests passed');
-})().catch(error=>{console.error(error);process.exitCode=1});
-assert.equal(run("choosePaddleDeadline([{text:'2027.6.14 /E',confidence:.92522}]).value"),'2027-06-14');
-assert.equal(run("choosePaddleDeadline([{text:'2027.03',confidence:.96}]).value"),'2027-03');
-assert.equal(run("choosePaddleDeadline([{text:'製造日 2027.03.15',confidence:.94},{text:'消費期限 2027.03.20',confidence:.91}]).value"),'2027-03-20');
-assert.equal(run("choosePaddleDeadline([{text:'2027.03.15',confidence:.91},{text:'2027.03.20',confidence:.95}])"),null);
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+assert.equal(
+  run("choosePaddleDeadline([{text:'2027.6.14 /E',confidence:.92522}]).value"),
+  '2027-06-14',
+);
+assert.equal(run("choosePaddleDeadline([{text:'2027.03',confidence:.96}]).value"), '2027-03');
+assert.equal(
+  run(
+    "choosePaddleDeadline([{text:'製造日 2027.03.15',confidence:.94},{text:'消費期限 2027.03.20',confidence:.91}]).value",
+  ),
+  '2027-03-20',
+);
+assert.equal(
+  run(
+    "choosePaddleDeadline([{text:'2027.03.15',confidence:.91},{text:'2027.03.20',confidence:.95}])",
+  ),
+  null,
+);
 console.log('4 PaddleOCR result tests passed');
-(async()=>{
-  const request=run('requestLocalOcr');
-  ctx.atob=globalThis.atob;ctx.AbortSignal=globalThis.AbortSignal;
-  const calls=[];ctx.fetch=async(url,options)=>{calls.push([url,options]);return {status:200,ok:true}};
-  await request('date','data:image/jpeg;base64,AQIDBA==',1000);
-  assert.equal(calls[0][0],'/api/ocr/date');assert.equal(calls[0][1].headers['Content-Type'],'image/jpeg');assert.deepEqual(Array.from(calls[0][1].body),[1,2,3,4]);
-  calls.length=0;ctx.fetch=async(url,options)=>{calls.push([url,options]);return {status:calls.length===1?415:200,ok:calls.length>1}};
-  await request('barcode','data:image/jpeg;base64,AQIDBA==',1000);
-  assert.equal(calls.length,2);assert.equal(JSON.parse(calls[1][1].body).image,'AQIDBA==');
+(async () => {
+  const request = run('requestLocalOcr');
+  ctx.atob = globalThis.atob;
+  ctx.AbortSignal = globalThis.AbortSignal;
+  const calls = [];
+  ctx.fetch = async (url, options) => {
+    calls.push([url, options]);
+    return { status: 200, ok: true };
+  };
+  await request('date', 'data:image/jpeg;base64,AQIDBA==', 1000);
+  assert.equal(calls[0][0], '/api/ocr/date');
+  assert.equal(calls[0][1].headers['Content-Type'], 'image/jpeg');
+  assert.deepEqual(Array.from(calls[0][1].body), [1, 2, 3, 4]);
+  calls.length = 0;
+  ctx.fetch = async (url, options) => {
+    calls.push([url, options]);
+    return { status: calls.length === 1 ? 415 : 200, ok: calls.length > 1 };
+  };
+  await request('barcode', 'data:image/jpeg;base64,AQIDBA==', 1000);
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.parse(calls[1][1].body).image, 'AQIDBA==');
   console.log('5 lossless binary upload tests passed');
-})().catch(error=>{console.error(error);process.exitCode=1});
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
+(async () => {
+  const scan = run('scanLiveFrames');
+  const make = (key) => ({ key });
+  let results = [
+      null,
+      make('2027-06-14'),
+      make('2027-06-15'),
+      make('2027-06-14'),
+      make('2027-06-14'),
+    ],
+    accepted = null,
+    captures = 0,
+    pauses = 0;
+  await scan({
+    active: () => true,
+    capture: () => ++captures,
+    recognize: async () => results.shift(),
+    accept: (r) => {
+      accepted = r;
+    },
+    pause: async () => {
+      pauses++;
+    },
+    required: 2,
+  });
+  assert.equal(accepted.key, '2027-06-14');
+  assert.equal(captures, 5);
+  assert.equal(pauses, 4);
+  accepted = null;
+  captures = 0;
+  await scan({
+    active: () => true,
+    capture: () => ++captures,
+    recognize: async () => make('4901234567894'),
+    accept: (r) => {
+      accepted = r;
+    },
+    pause: async () => {},
+    required: 1,
+  });
+  assert.equal(accepted.key, '4901234567894');
+  assert.equal(captures, 1);
+  let active = true;
+  accepted = null;
+  await scan({
+    active: () => active,
+    capture: () => 1,
+    recognize: async () => {
+      active = false;
+      return make('2027-06-14');
+    },
+    accept: (r) => {
+      accepted = r;
+    },
+    pause: async () => {},
+    required: 1,
+  });
+  assert.equal(accepted, null);
+  console.log('6 live automatic scan tests passed');
+})().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});
