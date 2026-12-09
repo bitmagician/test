@@ -494,7 +494,7 @@ function focusScore(pixels, width, height) {
 }
 // A sharp floor or table is not a date. Look locally for a compact horizontal group of
 // several contrasting character strokes before spending time uploading a frame.
-function hasDateLikeText(pixels, width, height) {
+function hasDateLikeText(pixels, width, height, contrast = 20, minGroups = 6, minDensity = 0.15) {
   const gray = new Uint8Array(width * height);
   for (let i = 0; i < gray.length; i++) {
     gray[i] = Math.round(
@@ -531,7 +531,7 @@ function hasDateLikeText(pixels, width, height) {
             integral[y1 * stride + x0] +
             integral[y0 * stride + x0]) /
           area;
-        if (polarity * (gray[y * width + x] - mean) > 20) {
+        if (polarity * (gray[y * width + x] - mean) > contrast) {
           mask[y * width + x] = 1;
           rows[y]++;
         }
@@ -579,10 +579,10 @@ function hasDateLikeText(pixels, width, height) {
               center <= width * 0.75 &&
               y + bandHeight / 2 >= height * 0.12 &&
               y + bandHeight / 2 <= height * 0.88 &&
-              to - from + 1 >= 6 &&
+              to - from + 1 >= minGroups &&
               span >= Math.max(38, bandHeight * 2.5) &&
               span <= width * 0.8 &&
-              density >= 0.15 &&
+              density >= minDensity &&
               density <= 0.5
             )
               return true;
@@ -592,6 +592,85 @@ function hasDateLikeText(pixels, width, height) {
     }
   }
   return false;
+}
+function hasFaintDateLikeText(pixels, width, height) {
+  // Lower contrast only when the horizontal character pattern is more substantial.
+  return hasDateLikeText(pixels, width, height, 13, 8, 0.15);
+}
+function hasBarcodeLikeLines(pixels, width, height) {
+  const gray = (x, y) => {
+    const i = (y * width + x) * 4;
+    return pixels[i] * 0.299 + pixels[i + 1] * 0.587 + pixels[i + 2] * 0.114;
+  };
+  const rows = [];
+  for (const fraction of [0.2, 0.3, 0.4, 0.45, 0.5, 0.55, 0.6, 0.7, 0.8]) {
+    const y = Math.round((height - 1) * fraction);
+    const values = Array.from(
+      { length: width },
+      (_, x) => (gray(x, y - 1) + gray(x, y) + gray(x, y + 1)) / 3,
+    );
+    const sorted = [...values].sort((a, b) => a - b);
+    const dark = sorted[Math.floor(width * 0.05)],
+      light = sorted[Math.floor(width * 0.95)];
+    if (light - dark < 28) continue;
+    const threshold = (dark + light) / 2;
+    const edges = [];
+    for (let x = 2; x < width - 2; x++) {
+      if (values[x] < threshold !== values[x - 1] < threshold) edges.push(x);
+    }
+    // Barcode bars have many transitions in a relatively compact horizontal span.
+    for (let start = 0; start + 25 < edges.length; start++) {
+      const window = edges.slice(start, start + 26);
+      const span = window.at(-1) - window[0];
+      if (
+        span < 45 ||
+        span > width * 0.9 ||
+        (window[0] + window.at(-1)) / 2 < width * 0.2 ||
+        (window[0] + window.at(-1)) / 2 > width * 0.8
+      )
+        continue;
+      const gaps = window.slice(1).map((edge, i) => edge - window[i]);
+      const narrow = gaps.filter((gap) => gap <= Math.max(3, span / 18)).length;
+      if (narrow < 20) continue;
+      rows.push(window);
+      break;
+    }
+  }
+  // A barcode repeats the same vertical edges on different horizontal scan lines.
+  for (let a = 0; a < rows.length; a++)
+    for (let b = a + 1; b < rows.length; b++) {
+      const matching = rows[a].filter((edge) =>
+        rows[b].some((other) => Math.abs(edge - other) <= 5),
+      ).length;
+      if (matching >= 18) return true;
+    }
+  return false;
+}
+async function captureBarcodeCandidate(video, frame) {
+  const preview = document.createElement('canvas');
+  const ratio = frame.clientWidth / frame.clientHeight;
+  preview.width = 640;
+  preview.height = Math.max(3, Math.round(640 / ratio));
+  const ctx = preview.getContext('2d', { willReadFrequently: true });
+  try {
+    let matches = 0;
+    for (let sample = 0; sample < 2; sample++) {
+      if (sample) await new Promise((resolve) => setTimeout(resolve, 45));
+      const bounds = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
+      ctx.drawImage(video, ...bounds, 0, 0, preview.width, preview.height);
+      if (
+        hasBarcodeLikeLines(
+          ctx.getImageData(0, 0, preview.width, preview.height).data,
+          preview.width,
+          preview.height,
+        )
+      )
+        matches++;
+    }
+    return matches === 2 ? captureGuidedBlob(video, frame) : null;
+  } catch {
+    return null;
+  }
 }
 async function captureSharpDateFrame(video, frame) {
   let bestCanvas,
@@ -608,7 +687,11 @@ async function captureSharpDateFrame(video, frame) {
       const [x, y, w, h] = cropFrameBounds(video.videoWidth, video.videoHeight, ratio);
       ctx.drawImage(video, x, y, w, h, 0, 0, preview.width, preview.height);
       const pixels = ctx.getImageData(0, 0, preview.width, preview.height).data;
-      if (!hasDateLikeText(pixels, preview.width, preview.height)) continue;
+      if (
+        !hasDateLikeText(pixels, preview.width, preview.height) &&
+        !hasFaintDateLikeText(pixels, preview.width, preview.height)
+      )
+        continue;
       textFrames++;
       const score = focusScore(pixels, preview.width, preview.height);
       if (score > bestScore) {
@@ -713,7 +796,12 @@ function startAutoScan(mode, request) {
   const active = () =>
     request === cameraRequest && !controller.signal.aborted && $('cameraDialog').open;
   const capture = async () => {
-    if (mode !== 'date') return captureGuidedFrame($('cameraVideo'), $('cameraFrame'));
+    if (mode !== 'date') {
+      const data = await captureBarcodeCandidate($('cameraVideo'), $('cameraFrame'));
+      if (!data && active())
+        $('cameraStatus').textContent = 'バーコードが枠内に映るのを待っています。';
+      return data;
+    }
     const data = await captureSharpDateFrame($('cameraVideo'), $('cameraFrame'));
     if (!data && active()) {
       $('cameraStatus').textContent = '期限日の印字が枠内に映るのを待っています。';
@@ -771,23 +859,20 @@ function startAutoScan(mode, request) {
       $('scanStatus').textContent = '期限日を自動で読み取りました。現物と照合してください。';
     }
   };
-  const pause = () => new Promise((resolve) => setTimeout(resolve, mode === 'date' ? 200 : 550));
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 200));
   // Dates start as soon as the live video is available; missed focus is handled by retries.
-  setTimeout(
-    () => {
-      if (active())
-        scanLiveFrames({
-          active,
-          capture,
-          recognize,
-          accept,
-          pause,
-          required: mode === 'date' ? 2 : 1,
-          maxMisses: mode === 'date' ? 1 : 0,
-        });
-    },
-    mode === 'date' ? 0 : 350,
-  );
+  setTimeout(() => {
+    if (active())
+      scanLiveFrames({
+        active,
+        capture,
+        recognize,
+        accept,
+        pause,
+        required: mode === 'date' ? 2 : 1,
+        maxMisses: mode === 'date' ? 1 : 0,
+      });
+  }, 0);
 }
 async function readDatePhoto(data) {
   const token = ++scanToken;

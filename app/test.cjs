@@ -586,3 +586,23 @@ console.log('3 local text presence tests passed');
   console.error(error);
   process.exitCode = 1;
 });
+
+const faintGate = run('hasFaintDateLikeText');
+const faintLetters = Uint8ClampedArray.from(letters, (value) => (value === 35 ? 180 : value));
+assert.equal(faintGate(faintLetters, 480, 160), true);
+assert.equal(faintGate(empty, 480, 160), false);
+const barcodeGate = run('hasBarcodeLikeLines');
+assert.equal(barcodeGate(empty, 480, 160), false);
+assert.equal(barcodeGate(stripe, 480, 160), false);
+for (const scale of [2, 4]) {
+  const pixels = new Uint8ClampedArray(640 * 246 * 4).fill(235);
+  const pattern =
+    '10100011010100111011001100100110101010011001110010101010110010100111001001100110101';
+  for (let y = 95; y < 151; y++)
+    for (let x = 0; x < pattern.length * scale; x++)
+      for (let c = 0; c < 3; c++)
+        pixels[(y * 640 + 320 - Math.floor((pattern.length * scale) / 2) + x) * 4 + c] =
+          pattern[Math.floor(x / scale)] === '1' ? 20 : 250;
+  assert.equal(barcodeGate(pixels, 640, 246), true);
+}
+console.log('6 faint date and barcode presence tests passed');
